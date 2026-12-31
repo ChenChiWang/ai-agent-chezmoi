@@ -1,0 +1,6 @@
+.gemini/antigravity-cli/**
+.gemini/config/**
+.gemini/sandbox/**
+.gemini/antigravity-unified-session
+.gemini/settings.json
+.gemini/oauth_creds.json

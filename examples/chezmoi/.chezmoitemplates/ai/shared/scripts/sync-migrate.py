@@ -20,8 +20,8 @@ spec.loader.exec_module(w)
 a = w.api
 
 
-def snap(root, paths):
-    return {p: w.read(root / p, missing=True) for p in paths}
+def snap(root, paths, expected=None):
+    return {p: w.read(root / p, missing=True, expected=(expected or {}).get(p, 0o644)) for p in paths}
 
 
 def looser_hint(path, current, expected):
@@ -46,6 +46,19 @@ def blob(backup, entry):
     content = w.read(backup / 'blobs' / entry[0])[0]
     w.need(w.digest(content) == entry[0], 'BLOCKED_BACKUP_INTEGRITY', 68)
     return content, entry[1]
+
+
+def old_profile_for(mode, profile):
+    """回傳轉換前的 profile（legacy 為 None）；不合法的轉換拋出 INVALID_PROFILE_TRANSITION。"""
+    if mode == 'legacy':
+        w.need(profile == 'claude', 'INVALID_PROFILE_TRANSITION')
+        return None
+    if mode == 'enable-codex':
+        w.need(profile == 'claude-codex', 'INVALID_PROFILE_TRANSITION')
+        return 'claude'
+    products = a.products_of(profile)
+    w.need(mode == 'enable-agy' and 'agy' in products and len(products) > 1, 'INVALID_PROFILE_TRANSITION')
+    return '-'.join(p for p in products if p != 'agy')
 
 
 class Migration(w.Engine):
@@ -76,26 +89,29 @@ class Migration(w.Engine):
         if present:
             self.scan(present, scope)
 
-    def layout(self, legacy):
+    def layout(self, legacy, old_profile='claude'):
         # 沒有計畫或清單指定集合時，盤點以 source 自己的 skill 為準，不依賴任何預設清單
         skills = self.skill_set
         if skills is None:
             try:
-                skills = a.legacy_skills(self.src) if legacy else a.source_skills(self.src, 'claude')
+                skills = a.legacy_skills(self.src) if legacy else a.source_skills(self.src, old_profile)
             except (ValueError, OSError):
                 raise w.Block(65, 'BLOCKED_LAYOUT: invalid skill name, or wrapper without its skill') from None
         # Reject extra skill payloads/encodings instead of silently omitting them.
-        expected = {p for p in (a.legacy_files(skills) if legacy else a.mapping('claude', skills)[0])
-                    if p.startswith('dot_claude/skills/')}
-        actual = set()
-        root = self.src / 'dot_claude/skills'
-        w.safe(root)
-        for parent, dirs, files in os.walk(root):
-            for name in dirs + files:
-                w.safe(Path(parent) / name)
-            for name in files:
-                actual.add((Path(parent) / name).relative_to(self.src).as_posix())
-        w.need(actual == expected, 'BLOCKED_INVENTORY_MISMATCH', 66)
+        base_files = a.legacy_files(skills) if legacy else a.mapping(old_profile, skills)[0]
+        skill_roots = ('dot_claude/skills/',) if legacy else tuple(
+            'dot_' + a.PRODUCTS[p][2] + '/skills/' for p in a.products_of(old_profile))
+        for prefix in skill_roots:
+            expected = {p for p in base_files if p.startswith(prefix)}
+            actual = set()
+            root = self.src / prefix.rstrip('/')
+            w.safe(root)
+            for parent, dirs, files in os.walk(root):
+                for name in dirs + files:
+                    w.safe(Path(parent) / name)
+                for name in files:
+                    actual.add((Path(parent) / name).relative_to(self.src).as_posix())
+            w.need(actual == expected, 'BLOCKED_INVENTORY_MISMATCH', 66)
         if legacy:
             for skill in skills:
                 data = w.read(self.src / ('dot_claude/skills/' + skill + '/SKILL.md'))[0]
@@ -120,14 +136,14 @@ class Migration(w.Engine):
                 for name in dirs + files:
                     w.safe(Path(parent) / name)
                 shared.update((Path(parent) / name).relative_to(self.src).as_posix() for name in files)
-            w.need(shared == {p for p in a.mapping('claude', skills)[0] if p.startswith(a.PREFIX)},
+            w.need(shared == {p for p in base_files if p.startswith(a.PREFIX)},
                    'BLOCKED_INVENTORY_MISMATCH', 66)
         # Reject alternative chezmoi encodings that could target our outputs.
         # Unknown unrelated files are preserved; no content is read here.
-        allowed = set(a.legacy_files(skills) if legacy else a.mapping('claude', skills)[0])
+        allowed = set(base_files)
         attributes = ('encrypted_', 'executable_', 'literal_', 'private_', 'readonly_',
                       'empty_', 'exact_', 'create_', 'modify_', 'remove_', 'symlink_')
-        managed = set(a.mapping('claude-codex', skills)[1])
+        managed = set(a.mapping('claude-codex' if legacy else getattr(self, 'profile', 'claude-codex'), skills)[1])
         for parent, dirs, files in os.walk(self.src):
             descend = []
             for name in dirs + files:
@@ -181,11 +197,20 @@ class Migration(w.Engine):
     def propose(self):
         self.clean_index()
         before_git = self.git_state()
-        legacy = self.a.mode == 'legacy'
-        w.need((legacy and self.profile == 'claude') or (not legacy and self.profile == 'claude-codex'),
-               'INVALID_PROFILE_TRANSITION')
-        self.select(lambda: a.legacy_skills(self.src) if legacy else a.source_skills(self.src, 'claude'))
-        self.layout(legacy)
+        mode = self.a.mode
+        legacy = mode == 'legacy'
+        old_profile = old_profile_for(mode, self.profile)
+        self.select(lambda: a.legacy_skills(self.src) if legacy else a.source_skills(self.src, old_profile))
+        old_files, old_targets = ((), ()) if legacy else a.mapping(old_profile, self.skill_set)
+        existing_label = 'BLOCKED_EXISTING_AGY' if mode == 'enable-agy' else 'BLOCKED_EXISTING_CODEX'
+        if mode == 'enable-agy':
+            # enable-agy 先擋下已存在的 agy 來源檔，避免被後面的版面／別名檢查蓋成較籠統的錯誤碼；
+            # enable-codex 維持既有檢查順序，不改變原本的錯誤標籤
+            for p in self.files:
+                if p not in old_files:
+                    w.safe(self.src / p)
+                    w.need(not (self.src / p).exists(), existing_label, 66)
+        self.layout(legacy, old_profile or 'claude')
         if legacy:
             w.need(not (self.src / '.chezmoitemplates/ai').exists(), 'BLOCKED_EXISTING_V2', 66)
             settings = a.read_json(self.src / 'dot_claude/settings.json')
@@ -195,15 +220,23 @@ class Migration(w.Engine):
         w.need(reference.is_dir() and reference != self.src, 'INVALID_REFERENCE')
         legacy_files, legacy_targets = a.legacy_files(self.skill_set), a.legacy_targets(self.skill_set)
         source_paths = sorted(set(self.files) | (set(legacy_files) if legacy else set()))
-        source = snap(self.src, source_paths)
-        target = snap(self.dst, self.targets)
-        # 範本沒有的 skill：本體來自 source，包裝檔是固定的一行，由引擎產生
-        template = w.snapshot(reference, self.files,
-                              [p for p in self.files if a.skill_of(p) not in (None,) + a.SKILLS])
-        for p in template:
-            if template[p] is None and a.skill_of(p, a.SKILL_SOURCES[1:]):
-                template[p] = (a.wrapper(p), 0o644)
-        self.scan({p: v for p, v in template.items() if v is not None})
+        source = snap(self.src, source_paths, self.head_modes)
+        target = snap(self.dst, self.targets, a.target_modes(self.targets))
+        # 範本沒有的 skill：本體來自 source，包裝檔是固定的一行，由引擎產生。
+        # enable-agy 的 reference 只放新增的 agy 檔案與 .chezmoiignore，只讀這些路徑。
+        if mode == 'enable-agy':
+            ref_paths = [p for p in self.files if p not in old_files] + ['.chezmoiignore']
+            template = w.snapshot(reference, ref_paths, ref_paths)
+            for p in ref_paths:
+                if template[p] is None and a.skill_of(p, a.SKILL_SOURCES[1:]):
+                    template[p] = (a.wrapper(p), 0o644)
+        else:
+            template = w.snapshot(reference, self.files,
+                                  [p for p in self.files if a.skill_of(p) not in (None,) + a.SKILLS])
+            for p in template:
+                if template[p] is None and a.skill_of(p, a.SKILL_SOURCES[1:]):
+                    template[p] = (a.wrapper(p), 0o644)
+        self.scan_values(template, 'source')
         retired = None
         if legacy:
             for p in legacy_files:
@@ -238,18 +271,25 @@ class Migration(w.Engine):
             w.need(all(v is not None for v in candidate.values()), 'INVALID_REFERENCE')
         else:
             w.need(not self.a.rules_map, 'USAGE: rules map is legacy-only', 64)
-            old_files, old_targets = a.mapping('claude', self.skill_set)
             candidate = {}
             for p in self.files:
                 if p in old_files:
                     w.need(source[p] is not None, 'BLOCKED_LAYOUT')
                     candidate[p] = source[p]
                 else:
-                    w.need(source[p] is None, 'BLOCKED_EXISTING_CODEX', 66)
+                    w.need(source[p] is None, existing_label, 66)
                     w.need(template[p] is not None, 'INVALID_REFERENCE')
                     candidate[p] = template[p]
+            if mode == 'enable-agy':
+                w.need(template['.chezmoiignore'] is not None and bool(template['.chezmoiignore'][0].strip()),
+                       'INVALID_REFERENCE')
+                old_ignore = source['.chezmoiignore'][0]
+                w.need(b'# agy exclusions' not in old_ignore.splitlines(), 'BLOCKED_EXISTING_AGY', 66)
+                candidate['.chezmoiignore'] = (
+                    old_ignore + b'\n# agy exclusions\n' + template['.chezmoiignore'][0],
+                    source['.chezmoiignore'][1])
             old_engine_profile = self.profile
-            self.profile = 'claude'
+            self.profile = old_profile
             old_render = self.render({p: source[p] for p in old_files})
             self.profile = old_engine_profile
             for path in old_targets:
@@ -257,17 +297,18 @@ class Migration(w.Engine):
             for path in set(self.targets) - set(old_targets):
                 w.need(target[path] is None, 'BLOCKED_TARGET_COLLISION', 66)
         rendered = self.render(candidate)
-        # Strict byte/mode preservation for the existing Claude-only settings.
-        settings = '.claude/settings.json'
-        w.need(rendered[settings] == target[settings],
-               'BLOCKED_SETTINGS_MODE' + looser_hint(settings, target[settings], rendered[settings]), 66)
+        if 'claude' in a.products_of(self.profile):
+            # Strict byte/mode preservation for the existing Claude-only settings.
+            settings = '.claude/settings.json'
+            w.need(rendered[settings] == target[settings],
+                   'BLOCKED_SETTINGS_MODE' + looser_hint(settings, target[settings], rendered[settings]), 66)
         proposed = {p: candidate.get(p) for p in source_paths}
         self.scan_values(source, 'source')
         self.scan_values(target, 'target')
         self.scan_values(proposed, 'source')
         self.scan(rendered, 'render')
-        w.need(self.git_state() == before_git and snap(self.src, source_paths) == source
-               and snap(self.dst, self.targets) == target, 'BLOCKED_STALE_PLAN', 68)
+        w.need(self.git_state() == before_git and snap(self.src, source_paths, self.head_modes) == source
+               and snap(self.dst, self.targets, a.target_modes(self.targets)) == target, 'BLOCKED_STALE_PLAN', 68)
         directories = []
         for scope, root, values in [('source', self.src, proposed), ('target', self.dst, rendered)]:
             for p, value in values.items():
@@ -328,7 +369,8 @@ class Migration(w.Engine):
         doc = a.read_json(self.backup / 'manifest.json')
         w.need(doc['schema'] == 1 and doc['profile'] == self.profile
                and doc['source'] == str(self.src) and doc['destination'] == str(self.dst), 'INVALID_MANIFEST')
-        w.need(doc['mode'] in ('legacy', 'enable-codex'), 'INVALID_MANIFEST')
+        w.need(doc['mode'] in ('legacy', 'enable-codex', 'enable-agy'), 'INVALID_MANIFEST')
+        old_profile_for(doc['mode'], self.profile)
         self.select(lambda: a.skills_in(list(doc['after']['source']), self.profile))
         expected = set(self.files) | (set(a.legacy_files(self.skill_set)) if doc['mode'] == 'legacy' else set())
         self.values = {}
@@ -343,7 +385,7 @@ class Migration(w.Engine):
                 if value is not None:
                     parent = Path(path).parent
                     while str(parent) != '.':
-                        expected_dirs.add((scope, str(parent)))
+                        expected_dirs.add((scope, parent.as_posix()))
                         parent = parent.parent
         w.need(type(doc['directories']) is list and all(type(v) is list and len(v) == 2
                and tuple(v) in expected_dirs for v in doc['directories']), 'INVALID_MANIFEST')
@@ -354,8 +396,8 @@ class Migration(w.Engine):
         return doc
 
     def current(self):
-        return {'source': snap(self.src, self.values['before']['source']),
-                'target': snap(self.dst, self.values['before']['target'])}
+        return {'source': snap(self.src, self.values['before']['source'], self.head_modes),
+                'target': snap(self.dst, self.values['before']['target'], a.target_modes(self.values['before']['target']))}
 
     def restore(self, doc):
         current = self.current()
@@ -367,7 +409,8 @@ class Migration(w.Engine):
         for scope, root in [('target', self.dst), ('source', self.src)]:
             for p, old in reversed(list(self.values['before'][scope].items())):
                 path = root / p
-                actual = w.read(path, missing=True)
+                expected = a.target_mode(p) if scope == 'target' else self.head_modes.get(p, 0o644)
+                actual = w.read(path, missing=True, expected=expected)
                 if actual == old:
                     continue
                 w.need(actual == self.values['after'][scope][p], 'RECOVERY_REQUIRED', 72)
@@ -393,7 +436,8 @@ class Migration(w.Engine):
         w.need(doc['tools'] == {p: w.digest(w.read(HERE / p)[0]) for p in a.SCRIPTS}
                and doc['scanner'] == w.digest(w.read(self.scanner)[0]), 'BLOCKED_STALE_PLAN', 68)
         w.need(self.current() == self.values['before'], 'BLOCKED_STALE_PLAN', 68)
-        self.layout(doc['mode'] == 'legacy')
+        old_profile = old_profile_for(doc['mode'], self.profile)
+        self.layout(doc['mode'] == 'legacy', old_profile or 'claude')
         for side in ('before', 'after'):
             self.scan_values(self.values[side]['source'], 'source')
             self.scan_values(self.values[side]['target'], 'target' if side == 'before' else 'render')
@@ -420,7 +464,8 @@ class Migration(w.Engine):
                     if new == old:
                         continue
                     path = root / p
-                    w.need(w.read(path, missing=True) == old, 'BLOCKED_STALE_PLAN', 68)
+                    expected = a.target_mode(p) if scope == 'target' else self.head_modes.get(p, 0o644)
+                    w.need(w.read(path, missing=True, expected=expected) == old, 'BLOCKED_STALE_PLAN', 68)
                     if new is None:
                         path.unlink()
                     else:
@@ -470,7 +515,7 @@ def main():
     for name in ('source', 'destination', 'backup', 'branch'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--profile', choices=a.PROFILES, required=True)
-    parser.add_argument('--mode', choices=('legacy', 'enable-codex'))
+    parser.add_argument('--mode', choices=('legacy', 'enable-codex', 'enable-agy'))
     parser.add_argument('--reference')
     parser.add_argument('--rules-map')
     parser.add_argument('--scanner')

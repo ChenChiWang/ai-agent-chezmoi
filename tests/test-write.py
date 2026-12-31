@@ -1090,6 +1090,212 @@ sys.exit(10 if secret else 0)
                                                   '--scanner', self.scanner, *profile_args], expected=65))
         self.remove_skill(self.src, 'sample-agy-missing')
 
+    # ---- 快照的產品集合（snapshot_profile）：擴充允許、縮減與半套拒絕、無 agy 行為 ----
+
+    def snapshot_roots(self, *pairs):
+        out = {}
+        for label, root in pairs:
+            for p in root.rglob('*'):
+                if p.is_file():
+                    out[label + '/' + p.relative_to(root).as_posix()] = (p.read_bytes(), p.stat().st_mode)
+        return out
+
+    def remove_agy_sources(self, root):
+        adapter = root / '.chezmoitemplates/ai/adapters/agy.md'
+        if adapter.exists():
+            adapter.unlink()
+        if (root / 'dot_gemini').exists():
+            shutil.rmtree(root / 'dot_gemini')
+
+    def test_snapshot_product_expansion_push_and_incoming(self):
+        # 第二份 clone 停在還沒有 agy 的 claude-codex HEAD 與部署目標
+        clone_src, clone_dst = self.root / 'expand-clone-src', self.root / 'expand-clone-dst'
+        clone_dst.mkdir()
+        self.git(self.root, 'clone', '-b', 'main', str(self.remote), str(clone_src))
+        clone_cfg = self.root / 'expand-clone-chezmoi.toml'
+        clone_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', clone_cfg, '--source', clone_src, '--destination', clone_dst,
+                      '--cache', self.root / 'expand-clone-cache',
+                      '--persistent-state', self.root / 'expand-clone-state.db',
+                      '--no-tty', 'apply', '--force'])
+        self.assertFalse((clone_dst / '.gemini').exists())
+        # 第一台：HEAD 沒有 agy，工作目錄加上 agy；plan push 與 push 成功，並列出新來源與 .gemini 目標
+        skills = self.populate_agy_fixture(self.src)
+        push_plan = self.root / 'expand-push-plan.json'
+        push_out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push',
+                                 '--source', self.src, '--destination', self.dst,
+                                 '--remote', self.remote, '--branch', 'main',
+                                 '--profile', 'claude-codex-agy', '--plan', push_plan, '--scanner', self.scanner,
+                                 '--author-name', 'Fixture', '--author-email', 'fixture@example.test'])
+        self.assertIn(b'SOURCE: .chezmoitemplates/ai/adapters/agy.md before=absent', push_out)
+        self.assertIn(b'SOURCE: dot_gemini/GEMINI.md.tmpl before=absent', push_out)
+        self.assertIn(b'TARGET: .gemini/GEMINI.md ', push_out)
+        self.assertIn(b' created', push_out)
+        for skill in skills:
+            self.assertIn(('SOURCE: dot_gemini/skills/%s/SKILL.md.tmpl before=absent' % skill).encode(), push_out)
+            self.assertIn(('TARGET: .gemini/skills/%s/SKILL.md ' % skill).encode(), push_out)
+        push_id = hashlib.sha256(push_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'push', '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main',
+                      '--profile', 'claude-codex-agy', '--plan', push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test', '--approve', push_id])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                              '--profile', 'claude-codex-agy', '--scanner', self.scanner]))
+        # 第二台以 claude-codex-agy 接收該 commit，並產生相同的 .gemini 目標
+        in_plan = self.root / 'expand-in-plan.json'
+        in_out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                               '--source', clone_src, '--destination', clone_dst,
+                               '--remote', self.remote, '--branch', 'main',
+                               '--profile', 'claude-codex-agy', '--plan', in_plan, '--scanner', self.scanner])
+        self.assertIn(b'SOURCE: .chezmoitemplates/ai/adapters/agy.md before=absent', in_out)
+        self.assertIn(b'TARGET: .gemini/GEMINI.md ', in_out)
+        in_id = hashlib.sha256(in_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'in', '--source', clone_src, '--destination', clone_dst,
+                      '--remote', self.remote, '--branch', 'main',
+                      '--profile', 'claude-codex-agy', '--plan', in_plan, '--scanner', self.scanner,
+                      '--approve', in_id])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', clone_src, '--destination', clone_dst,
+                                              '--profile', 'claude-codex-agy', '--scanner', self.scanner]))
+        self.assertEqual((clone_dst / '.gemini/GEMINI.md').read_bytes(), (self.dst / '.gemini/GEMINI.md').read_bytes())
+        for skill in skills:
+            self.assertEqual((clone_dst / ('.gemini/skills/%s/SKILL.md' % skill)).read_bytes(),
+                             (self.dst / ('.gemini/skills/%s/SKILL.md' % skill)).read_bytes())
+
+    def test_snapshot_product_shrinking_and_local_removal_refused(self):
+        self.populate_agy_fixture(self.src)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture add agy')
+        self.git(self.src, 'push', str(self.remote), 'main')
+        self.apply()
+        # 第二台機器：profile=claude-codex、repository_profile=claude-codex-agy，沒有 .gemini 目標
+        narrow_src, narrow_dst = self.root / 'narrow-src', self.root / 'narrow-dst'
+        narrow_dst.mkdir()
+        self.git(self.root, 'clone', '-b', 'main', str(self.remote), str(narrow_src))
+        narrow_cfg = self.root / 'narrow-chezmoi.toml'
+        narrow_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', narrow_cfg, '--source', narrow_src, '--destination', narrow_dst,
+                      '--cache', self.root / 'narrow-cache', '--persistent-state', self.root / 'narrow-state.db',
+                      '--no-tty', 'apply', '--force'])
+        shutil.rmtree(narrow_dst / '.gemini')
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', narrow_src, '--destination', narrow_dst,
+                                              '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                                              '--scanner', self.scanner]))
+        # 本機工作目錄拿掉整個 agy 產品時（HEAD 仍有 agy），push 必須拒絕且不動任何檔案
+        self.remove_agy_sources(self.src)
+        before_local = self.state()
+        local_plan = self.root / 'local-remove-plan.json'
+        out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push',
+                            '--source', self.src, '--destination', self.dst,
+                            '--remote', self.remote, '--branch', 'main',
+                            '--profile', 'claude-codex-agy', '--plan', local_plan, '--scanner', self.scanner,
+                            '--author-name', 'Fixture', '--author-email', 'fixture@example.test'], expected=65)
+        self.assertIn(b'BLOCKED_LAYOUT', out)
+        self.assertFalse(local_plan.exists())
+        self.assertEqual(before_local, self.state())
+        self.populate_agy_fixture(self.src)
+        # 遠端新增一個移除全部 agy 來源的 commit：兩種 profile 設定都要拒絕（BLOCKED_LAYOUT），且不動狀態
+        self.publish_from_other(self.remove_agy_sources, 'fixture drop agy')
+        before_full = self.state()
+        full_plan = self.root / 'shrink-full-plan.json'
+        out_full = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                                 '--source', self.src, '--destination', self.dst,
+                                 '--remote', self.remote, '--branch', 'main',
+                                 '--profile', 'claude-codex-agy', '--plan', full_plan, '--scanner', self.scanner],
+                                expected=65)
+        self.assertIn(b'BLOCKED_LAYOUT', out_full)
+        self.assertFalse(full_plan.exists())
+        self.assertEqual(before_full, self.state())
+        before_narrow = self.snapshot_roots(('source', narrow_src), ('destination', narrow_dst), ('remote', self.remote))
+        narrow_plan = self.root / 'shrink-narrow-plan.json'
+        out_narrow = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                                   '--source', narrow_src, '--destination', narrow_dst,
+                                   '--remote', self.remote, '--branch', 'main',
+                                   '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                                   '--plan', narrow_plan, '--scanner', self.scanner], expected=65)
+        self.assertIn(b'BLOCKED_LAYOUT', out_narrow)
+        self.assertFalse(narrow_plan.exists())
+        self.assertEqual(before_narrow,
+                         self.snapshot_roots(('source', narrow_src), ('destination', narrow_dst), ('remote', self.remote)))
+
+    def test_snapshot_partial_product_refused_in_working_tree_and_commit(self):
+        # 工作目錄只有 adapters/agy.md、沒有 dot_gemini/GEMINI.md.tmpl：BLOCKED_LAYOUT
+        adapter = self.src / '.chezmoitemplates/ai/adapters/agy.md'
+        adapter.write_bytes(b'\n## Antigravity\n\nPartial fixture adapter.\n')
+        before_wt = self.state()
+        for extra in (['--profile', 'claude-codex-agy'],
+                      ['--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy']):
+            plan = self.root / ('partial-wt-%d.json' % len(extra))
+            out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push',
+                                '--source', self.src, '--destination', self.dst,
+                                '--remote', self.remote, '--branch', 'main',
+                                '--plan', plan, '--scanner', self.scanner,
+                                '--author-name', 'Fixture', '--author-email', 'fixture@example.test', *extra],
+                               expected=65)
+            self.assertIn(b'BLOCKED_LAYOUT', out)
+            self.assertFalse(plan.exists())
+        self.assertEqual(before_wt, self.state())
+        adapter.unlink()
+        # 遠端 commit 只有 adapters/agy.md、沒有 dot_gemini/GEMINI.md.tmpl：BLOCKED_LAYOUT
+        def add_partial(root):
+            (root / '.chezmoitemplates/ai/adapters/agy.md').write_bytes(b'\n## Antigravity\n\nPartial commit.\n')
+        self.publish_from_other(add_partial, 'fixture partial agy')
+        before_commit = self.state()
+        for extra in (['--profile', 'claude-codex-agy'],
+                      ['--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy']):
+            plan = self.root / ('partial-commit-%d.json' % len(extra))
+            out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                                '--source', self.src, '--destination', self.dst,
+                                '--remote', self.remote, '--branch', 'main',
+                                '--plan', plan, '--scanner', self.scanner, *extra], expected=65)
+            self.assertIn(b'BLOCKED_LAYOUT', out)
+            self.assertFalse(plan.exists())
+        self.assertEqual(before_commit, self.state())
+
+    def test_claude_codex_without_agy_missing_codex_snapshots_refused(self):
+        # 遠端 commit 拿掉全部 Codex 來源（profile 與 repository_profile 皆為預設 claude-codex）：
+        # 與 29f3563 相同，回傳 BLOCKED_LAYOUT（exit 65）且不動狀態
+        def remove_codex(root):
+            (root / '.chezmoitemplates/ai/adapters/codex.md').unlink()
+            shutil.rmtree(root / 'dot_codex')
+            shutil.rmtree(root / 'dot_agents')
+        self.publish_from_other(remove_codex, 'fixture drop codex')
+        before = self.state()
+        out = self.call('plan', 65, ['--operation', 'in'])
+        self.assertIn(b'BLOCKED_LAYOUT', out)
+        self.assertFalse(self.planfile.exists())
+        self.assertEqual(before, self.state())
+        # HEAD 與工作目錄都缺少全部 Codex 來源（claude-only repo，以 claude-codex 執行）：
+        # 同樣拒絕（BLOCKED_LAYOUT，exit 65；29f3563 在 state() 階段因缺檔回 IO_ERROR，exit 70）
+        c_src, c_dst, c_remote = self.root / 'claude-only-src', self.root / 'claude-only-dst', self.root / 'claude-only.git'
+        c_src.mkdir()
+        c_dst.mkdir()
+        for rel in API.mapping('claude')[0]:
+            dest = c_src / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / 'examples/chezmoi' / rel, dest)
+        self.git(c_src, 'init', '-b', 'main')
+        self.git(c_src, 'add', '.')
+        self.git(c_src, 'commit', '-qm', 'claude-only baseline')
+        self.git(self.root, 'init', '--bare', str(c_remote))
+        self.git(c_src, 'push', str(c_remote), 'main')
+        c_cfg = self.root / 'claude-only-cm.toml'
+        c_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', c_cfg, '--source', c_src, '--destination', c_dst,
+                      '--cache', self.root / 'claude-only-cache',
+                      '--persistent-state', self.root / 'claude-only-state.db',
+                      '--no-tty', 'apply', '--force'])
+        before_c = self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote))
+        for op in ('in', 'push'):
+            plan = self.root / ('claude-only-%s.json' % op)
+            out_c = self.run_cmd([SH, ENGINE, 'plan', '--operation', op,
+                                  '--source', c_src, '--destination', c_dst,
+                                  '--remote', c_remote, '--branch', 'main',
+                                  '--profile', 'claude-codex', '--plan', plan, '--scanner', self.scanner,
+                                  '--author-name', 'Fixture', '--author-email', 'fixture@example.test'], expected=65)
+            self.assertIn(b'BLOCKED_LAYOUT', out_c)
+            self.assertFalse(plan.exists())
+        self.assertEqual(before_c, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+
 
     # ---- skill 集合由 source 的目錄決定：新增、移除、碰撞與收編 ----
 

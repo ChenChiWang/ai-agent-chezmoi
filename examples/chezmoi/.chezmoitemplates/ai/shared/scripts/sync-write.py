@@ -49,6 +49,27 @@ def shared_text(path):
     return path in SHARED_TEXT or bool(api.skill_of(path, api.SKILL_SOURCES[:1]))
 
 
+def snapshot_profile(paths, skills, limit_profile):
+    """回傳快照具備的完整 profile（limit_profile 的非空子集）；只出現部分檔案的產品一律拒絕。"""
+    limit = api.products_of(limit_profile)
+    if len(limit) == 1:
+        need(set(api.mapping(limit_profile, skills)[0]) <= paths, 'BLOCKED_LAYOUT')
+        return limit_profile
+    common = set.intersection(*(set(api.mapping(p, skills)[0]) for p in limit))
+    present = []
+    for product in limit:
+        own = set(api.mapping(product, skills)[0]) - common
+        hits = own & paths
+        if hits == own:
+            present.append(product)
+        elif hits:
+            raise Block(65, 'BLOCKED_LAYOUT')
+    need(present, 'BLOCKED_LAYOUT')
+    profile = '-'.join(present)
+    need(set(api.mapping(profile, skills)[0]) <= paths, 'BLOCKED_LAYOUT')
+    return profile
+
+
 class Diagnostics:
     # 僅保存固定欄位；不保存例外文字、檔案路徑、locals 或子程序輸出。
     OPERATIONS = {
@@ -423,10 +444,13 @@ class Engine:
         self.files, self.targets = self.scope(union)
         self.optional = frozenset(p for p in self.files + self.targets if api.skill_of(p) in changing)
 
-    def scoped(self, commit):
+    def scoped(self, commit, profile=None):
         entries = self.tree(commit)
+        skills = self.skills(entries)
+        use = profile or snapshot_profile({p.decode('utf-8', 'replace') for p in entries},
+                                          skills, self.repository_profile)
         out = {}
-        for path in self.scope(self.skills(entries))[0]:
+        for path in api.mapping(use, skills)[0]:
             need(path.encode() in entries, 'BLOCKED_LAYOUT')
             mode, kind, oid = entries[path.encode()]
             need(kind == 'blob' and mode in ('100644', '100755'), 'BLOCKED_LAYOUT')
@@ -457,7 +481,7 @@ class Engine:
             need(run.returncode == 0, 'MISSING_DEPENDENCY' if run.returncode == 69 else 'SCANNER_ERROR',
                  69 if run.returncode == 69 else 70)
 
-    def render(self, snap):
+    def render(self, snap, profile=None):
         for p, (content, _) in snap.items():
             text_file(content)
             if p.endswith('.tmpl'):
@@ -471,7 +495,7 @@ class Engine:
                 for p, v in snap.items()}
         result = {}
         skills = self.skills(snap)
-        products = api.products_of(self.profile)
+        products = api.products_of(profile or self.profile)
         for product in products:
             home, instructions, skill_home = api.PRODUCTS[product]
             result['.' + home + '/' + instructions] = (
@@ -531,6 +555,7 @@ class Engine:
         need(self.ancestor(older, newer), 'BLOCKED_NON_FAST_FORWARD', 66)
         commits = self.git('rev-list', '--reverse', older + '..' + newer).decode().split()
         need(len(commits) <= 1000, 'BLOCKED_HISTORY_LIMIT', 66)
+        prev_products = None
         for oid in commits:
             raw = self.git('cat-file', 'commit', oid)
             # Commit metadata/messages can contain secrets too. Neutral scanner path.
@@ -543,9 +568,20 @@ class Engine:
             # 範圍是這個 commit 前後兩個集合的路徑：新增的 skill 在後者，移除的 skill 在前者
             allowed = self.scope(self.skills(before))[0] + self.scope(self.skills(after))[0]
             need(changed and changed <= {p.encode() for p in allowed}, 'BLOCKED_OUT_OF_SCOPE_HISTORY', 66)
-            snap = self.scoped(oid)
+            before_profile = snapshot_profile({p.decode('utf-8', 'replace') for p in before},
+                                              self.skills(before), self.repository_profile)
+            after_profile = snapshot_profile({p.decode('utf-8', 'replace') for p in after},
+                                             self.skills(after), self.repository_profile)
+            # 歷史裡產品集合只能維持不變或擴大到 repository_profile，不得縮小
+            need(set(api.products_of(before_profile)) <= set(api.products_of(after_profile)), 'BLOCKED_LAYOUT')
+            if prev_products is not None:
+                need(prev_products <= set(api.products_of(after_profile)), 'BLOCKED_LAYOUT')
+            prev_products = set(api.products_of(after_profile))
+            snap = self.scoped(oid, after_profile)
             self.scan(snap)
-            self.scan(self.render(snap), 'render')
+            render_profile = '-'.join(p for p in api.products_of(self.profile) if p in api.products_of(after_profile))
+            if render_profile:
+                self.scan(self.render(snap, render_profile), 'render')
         return commits
 
     def state(self):
@@ -575,22 +611,38 @@ class Engine:
         diagnostics.mark('build_candidate')
         local = self.skills(self.src)
         # 轉換後尚未 commit 時，基準是已核准的轉換清單，集合也從它讀出
+        has_baseline = bool(getattr(self.a, 'baseline', None))
+        head_entries = self.tree(self.head)
         self.base_skills = (self.skills(self.baseline_manifest()[1]['after']['source'])
-                            if getattr(self.a, 'baseline', None) else self.skills(self.tree(self.head)))
+                            if has_baseline else self.skills(head_entries))
+        base_profile = (self.repository_profile if has_baseline
+                        else snapshot_profile({p.decode('utf-8', 'replace') for p in head_entries},
+                                              self.base_skills, self.repository_profile))
+        working_paths = {p for p in self.scope(local)[0] if (self.src / p).exists()}
+        working_profile = snapshot_profile(working_paths, local, self.repository_profile)
+        # 工作目錄的產品只能維持不變或擴大到 repository_profile；push 時必須已涵蓋本機 profile
+        need(set(api.products_of(base_profile)) <= set(api.products_of(working_profile)), 'BLOCKED_LAYOUT')
+        if self.a.operation == 'push':
+            need(set(api.products_of(self.profile)) <= set(api.products_of(working_profile)), 'BLOCKED_LAYOUT')
         self.select(self.base_skills, local)
+        # 尚未出現在工作目錄或 HEAD 的擴充產品路徑允許暫時缺席（in 收到轉換 commit 後建立）
+        extra_src = set(self.files) - set(api.mapping(working_profile, local)[0])
+        extra_dst = set(self.targets) - set(api.mapping(base_profile, self.base_skills)[1])
+        self.optional = self.optional | frozenset(extra_src | extra_dst)
         self.before = self.state()
         need(self.before['head'] == self.head and self.before['ref'] == self.ref, 'BLOCKED_STALE_PLAN', 68)
         self.clean_index()
-        need(all((self.src / p).exists() for p in self.scope(local)[0] if p in self.optional),
+        need(all((self.src / p).exists() for p in api.mapping(working_profile, local)[0] if p in self.optional),
              'BLOCKED_LAYOUT: skill without its wrappers')
-        self.working = snapshot(self.src, self.scope(local)[0], expected=self.head_modes)
-        # Missing targets require separate migration, except those of a skill being added or removed.
+        self.working = snapshot(self.src, api.mapping(working_profile, local)[0], expected=self.head_modes)
+        # Missing targets require separate migration, except those of a skill or product being added or removed.
         self.deployed = snapshot(self.dst, self.targets, self.optional, api.target_modes(self.targets))
-        baseline = self.migration_baseline() if getattr(self.a, 'baseline', None) else self.scoped(self.head)
+        baseline = self.migration_baseline() if has_baseline else self.scoped(self.head, base_profile)
         self.scan(baseline)
         self.scan(self.working)
         self.scan({p: v for p, v in self.deployed.items() if v is not None}, 'target')
-        base_render = self.render(baseline)
+        base_render_profile = '-'.join(p for p in api.products_of(self.profile) if p in api.products_of(base_profile))
+        base_render = self.render(baseline, base_render_profile) if base_render_profile else {}
         self.remote_head = self.head if self.offline else self.fetch()
         if self.a.operation == 'in':
             need(self.ancestor(self.head, self.remote_head), 'BLOCKED_NON_FAST_FORWARD', 66)
@@ -600,6 +652,8 @@ class Engine:
                 self.candidate = self.scoped(self.remote_head)
             else:
                 self.candidate = self.working
+            cand_profile = snapshot_profile(set(self.candidate), self.skills(self.candidate), self.repository_profile)
+            need(set(api.products_of(self.profile)) <= set(api.products_of(cand_profile)), 'BLOCKED_LAYOUT')
         else:
             commits = self.history(self.remote_head, self.head)
             # 執行位元由 git 決定：commit 用 HEAD 的模式，HEAD 沒有的新檔案一律 644。檔案系統的位元
