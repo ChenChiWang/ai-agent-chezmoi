@@ -38,11 +38,11 @@ class Block(Exception):
 # 封存的 Phase 4 cohort／lease 協定標記。任何一個存在都拒絕操作，留待人工檢視。
 COORDINATION_MARKERS = ('ai-agent-cohort.json', 'ai-agent-cohort.lock', 'ai-agent-launch-readers')
 
-# 純文字的共用來源：instructions、兩個 adapter，以及每個 skill 的本體。auto_in 只可自動套用這些檔案的變更。
+# 純文字的共用來源：instructions、各產品的 adapter，以及每個 skill 的本體。auto_in 只可自動套用這些檔案的變更。
 # skill 集合的增減一定會動到包裝檔，包裝檔不在這裡，所以集合變動永遠需要明確核准。
 SHARED_TEXT = frozenset(
     [PREFIX + 'shared/instructions.md']
-    + [PREFIX + 'adapters/' + p + '.md' for p in ('claude', 'codex')])
+    + [PREFIX + 'adapters/' + p + '.md' for p in api.AGENTS])
 
 
 def shared_text(path):
@@ -283,14 +283,15 @@ class Engine:
         self.gd = self.src / '.git'
         safe(self.gd)
         need(self.gd.is_dir(), 'UNSUPPORTED_WORKTREE')
+        products = api.products_of(self.profile)
         homes = [('AI_AGENT_HOME', '.config/ai-agent')]
-        if self.profile != 'codex':
+        if 'claude' in products:
             homes.append(('CLAUDE_CONFIG_DIR', '.claude'))
-        if self.profile != 'claude':
+        if 'codex' in products:
             homes.append(('CODEX_HOME', '.codex'))
         for key, suffix in homes:
             need(not os.environ.get(key) or os.environ[key] == str(self.dst / suffix), 'UNSUPPORTED_HOME')
-        if self.profile != 'claude':
+        if 'codex' in products:
             safe(self.dst / '.codex/AGENTS.override.md')
             need(not (self.dst / '.codex/AGENTS.override.md').exists(), 'BLOCKED_OVERRIDE')
         # Refuse indirection/special repositories before invoking Git against them.
@@ -470,14 +471,14 @@ class Engine:
                 for p, v in snap.items()}
         result = {}
         skills = self.skills(snap)
-        products = ('claude', 'codex') if self.profile == 'claude-codex' else (self.profile,)
+        products = api.products_of(self.profile)
         for product in products:
-            target = '.' + product + ('/CLAUDE.md' if product == 'claude' else '/AGENTS.md')
-            result[target] = (api.BANNER + snap[PREFIX + 'shared/instructions.md'][0] + b'\n'
-                              + snap[PREFIX + 'adapters/' + product + '.md'][0], 0o644)
-            home = 'claude' if product == 'claude' else 'agents'
+            home, instructions, skill_home = api.PRODUCTS[product]
+            result['.' + home + '/' + instructions] = (
+                api.BANNER + snap[PREFIX + 'shared/instructions.md'][0] + b'\n'
+                + snap[PREFIX + 'adapters/' + product + '.md'][0], 0o644)
             for skill in skills:
-                result['.' + home + '/skills/' + skill + '/SKILL.md'] = (
+                result['.' + skill_home + '/skills/' + skill + '/SKILL.md'] = (
                     snap[PREFIX + 'shared/skills/' + skill + '/SKILL.md'][0], 0o644)
         for name in SCRIPTS:
             result['.config/ai-agent/bin/' + name] = (snap[PREFIX + 'shared/scripts/' + name][0],
@@ -917,7 +918,7 @@ def arguments():
         p.add_argument('--' + arg)
     p.add_argument('--profile', choices=api.PROFILES)
     p.add_argument('--repository-profile', choices=api.PROFILES)
-    p.add_argument('--agent', choices=('claude', 'codex'))
+    p.add_argument('--agent', choices=api.AGENTS)
     p.add_argument('--offline', action='store_true')
     p.add_argument('--force', action='store_true')
     p.add_argument('--baseline')
@@ -1039,7 +1040,9 @@ class Status:
         self.src, self.dst = src.resolve(), dst.resolve()
         need(self.profile in api.PROFILES, 'USAGE: invalid profile', 64)
         self.repository_profile = options['repository_profile'] or self.profile
-        need(self.repository_profile in ('claude-codex', self.profile), 'USAGE: invalid repository profile', 64)
+        need(self.repository_profile in api.PROFILES
+             and set(api.products_of(self.profile)) <= set(api.products_of(self.repository_profile)),
+             'USAGE: invalid repository profile', 64)
         try:
             api.validate_layout(self.src, self.dst, self.profile, False, self.repository_profile)
         except (ValueError, OSError, api.ScanError):
@@ -1050,10 +1053,11 @@ class Status:
         for marker in COORDINATION_MARKERS:
             need(not (git_dir / marker).exists() and not api.is_redirected(git_dir / marker),
                  'BLOCKED_UNSUPPORTED_COORDINATION: archived bootstrap metadata present; inspect manually', 73)
-        if self.profile != 'codex':
+        products = api.products_of(self.profile)
+        if 'claude' in products:
             self.home('CLAUDE_CONFIG_DIR', '.claude')
         self.home('AI_AGENT_HOME', '.config/ai-agent')
-        if self.profile != 'claude':
+        if 'codex' in products:
             self.home('CODEX_HOME', '.codex')
             override = self.dst / '.codex/AGENTS.override.md'
             need(unlinked(override), 'INVALID_SOURCE: symlink in override path', 65)
@@ -1133,8 +1137,8 @@ class Status:
         retired, orphans = (), ()
         if head:
             head_paths = []
-            for base in ('.chezmoitemplates/ai/shared/skills', 'dot_claude/skills', 'dot_agents/skills'):
-                leaf = 'SKILL.md' if base == '.chezmoitemplates/ai/shared/skills' else 'SKILL.md.tmpl'
+            for prefix, suffix in api.listed_skill_sources(self.repository_profile):
+                base, leaf = prefix.rstrip('/'), suffix.lstrip('/')
                 rc, out = self.git('ls-tree', head, '--', base + '/')
                 need(rc == 0, 'GIT_ERROR: HEAD tree', 70)
                 for line in out.split(b'\n'):
@@ -1339,10 +1343,14 @@ def doctor(args):
             added = [s for s in skills if s not in api.SKILLS]
             report('OK', 'skills', '%d in the source%s' % (len(skills), (', beyond the template: ' + ', '.join(added)) if added else ''))
         except (ValueError, OSError):
+            wrappers = [p.rstrip('/') for p, _ in api.listed_skill_sources(args.repository_profile or args.profile)[1:]]
+            listed = ' or '.join(wrappers) if len(wrappers) <= 2 else ', '.join(wrappers[:-1]) + ' or ' + wrappers[-1]
             report('FAIL', 'skills', 'the skill set of the source is invalid',
                    'under .chezmoitemplates/ai/shared/skills every directory with a SKILL.md needs a name matching '
-                   '[a-z0-9][a-z0-9-]*, and every wrapper under dot_claude/skills or dot_agents/skills needs its skill')
+                   '[a-z0-9][a-z0-9-]*, and every wrapper under %s needs its skill' % listed)
         try:
+            if args.repository_profile and not (set(api.products_of(args.profile)) <= set(api.products_of(args.repository_profile))):
+                raise ValueError('invalid repository profile')
             api.validate_layout(src, dst, args.profile, source_profile=args.repository_profile)
             skills = api.source_skills(src, args.repository_profile or args.profile)
             files = api.mapping(args.repository_profile or args.profile, skills)[0]
@@ -1383,7 +1391,7 @@ def doctor(args):
         if engine.is_file():
             same = digest(engine.read_bytes()) == digest(Path(__file__).read_bytes())
             report('OK' if same else 'WARN', 'engine', 'deployed engine ' + ('matches this build' if same else 'differs from the engine running doctor'), '' if same else 'run doctor through the deployed ~/.config/ai-agent/bin/sync.sh')
-        if 'claude' in (('claude', 'codex') if args.profile == 'claude-codex' else (args.profile,)):
+        if 'claude' in api.products_of(args.profile):
             settings = dst / '.claude/settings.json'
             try:
                 allow = json.loads(settings.read_text()).get('permissions', {}).get('allow', [])
@@ -1425,8 +1433,7 @@ def doctor(args):
                     report('FAIL', 'ssh_auth', 'connection to %s failed' % u.hostname, 'check network, DNS and known_hosts')
                 else:
                     report('OK', 'ssh_auth', '%s reachable (exit %s)' % (u.hostname, rc))
-    products = ('claude', 'codex') if args.profile == 'claude-codex' else (args.profile,)
-    for product in products:
+    for product in api.products_of(args.profile):
         path = shutil.which(product)
         report('OK' if path else 'WARN', product, path or 'not on PATH', '' if path else 'install %s on this machine or choose a profile without it' % product)
     print('DOCTOR: %d ok, %d warn, %d fail' % (counts['OK'], counts['WARN'], counts['FAIL']))

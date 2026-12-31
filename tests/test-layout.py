@@ -159,7 +159,8 @@ class NestedWriteTests(write.WriteTests):
 
     def test_plan_file_outside_deployment_regions(self):
         # 2026-09-26 起：plan 不得位於部署區域或 source 內，HOME 下其他位置允許。
-        for blocked in (self.dst / '.claude/plan.json', self.dst / '.agents/plan.json', self.src / 'plan.json'):
+        for blocked in (self.dst / '.claude/plan.json', self.dst / '.agents/plan.json',
+                        self.dst / '.gemini/plan.json', self.src / 'plan.json'):
             self.planfile = blocked
             self.plan(expected=65)
             self.assertFalse(self.planfile.exists())

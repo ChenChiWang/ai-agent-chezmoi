@@ -8,11 +8,17 @@ arbitrary legacy settings, hooks, skills, or other dotfiles.
 
 ## Profiles
 
-The engine supports `claude` (21 sources / 9 targets), `codex` (18 / 7) and
-`claude-codex` (24 / 11) with the one skill of the template, plus `--repository-profile claude-codex` for full-repo
-history/source scans with a single-agent target profile. The Phase 4 cohort/lease
-protocol (`DEFERRED_READERS`, receipts, kernel mutex) was removed from the engine on
-2026-09-26; its markers are refused (see below) and its records live in
+The engine supports three products (`claude`, `codex`, `agy`) and seven profiles (with the
+one skill of the template): `claude` (21 sources / 9 targets), `codex` (18 / 7),
+`claude-codex` (24 / 11), `agy` (18 / 7), `claude-agy` (24 / 11), `codex-agy` (21 / 9),
+and `claude-codex-agy` (27 / 13). `--repository-profile` accepts any profile whose
+products are a superset of `--profile` (for example `claude-codex` or `claude-codex-agy`)
+for full-repo history/source scans with a narrower target profile. `agy` (the Antigravity
+CLI) maps `.chezmoitemplates/ai/adapters/agy.md`, `dot_gemini/GEMINI.md.tmpl` ->
+`.gemini/GEMINI.md`, and `dot_gemini/skills/<name>/SKILL.md.tmpl` ->
+`.gemini/skills/<name>/SKILL.md`; it has no settings file or legacy script. The Phase 4
+cohort/lease protocol (`DEFERRED_READERS`, receipts, kernel mutex) was removed from the
+engine on 2026-09-26; its markers are refused (see below) and its records live in
 [history](history/phase-4-blocker-repair.md).
 
 ## Design and scope
@@ -56,7 +62,8 @@ file (conventionally `$HOME/.config/ai-agent/sync.local.json`, excluded from
 synchronization by `.chezmoiignore`). It is owner-controlled, must not be group or
 world writable, and has a closed key set: `source`, `destination`, `profile`,
 `repository_profile`, `remote`, `branch`, `plan_dir`, `scanner`, `author_name`,
-`author_email`, `writer` (`claude` or `codex`) and `auto_in` (boolean). Unknown keys,
+`author_email`, `writer` (`claude`, `codex`, `agy`, a list of them, `"any"` or `"none"`)
+and `auto_in` (boolean). Unknown keys,
 relative paths or invalid values return `INVALID_CONFIG` (exit 78). Explicit options
 always override the file. The file resolves *where* to sync; it never proves human
 authorization for a write or publication.
@@ -67,7 +74,7 @@ With `plan_dir`, `plan` creates a fresh owner-only file
 omitted (`PLAN_NOT_FOUND`, exit 66, otherwise). Plan files are resolved through
 directory aliases such as macOS `/tmp`; the file itself must not be a symlink. A
 plan must be outside the source checkout and outside the `.claude`, `.codex`,
-`.agents` and `.config/ai-agent` regions of the destination; other locations under
+`.agents`, `.gemini` and `.config/ai-agent` regions of the destination; other locations under
 HOME are allowed.
 
 Malformed plan documents return `INVALID_PLAN` (exit 65) with a redacted
@@ -88,10 +95,11 @@ more; the last revision with those hooks is tagged `engine-with-cohort-hooks`.
 
 ### Roles and automatic incoming
 
-`writer` says which agents may run `in` and `push` on this machine: a single agent
-name, a list of names, `"any"` (no role check, also the default when omitted) or
-`"none"` (no agent publishes; only a human without `--agent`). Commands carrying
-`--agent NAME` outside that set return `NOT_WRITER` (exit 77) before any lock or
+`writer` says which agents (`claude`, `codex`, `agy`) may run `in` and `push` on this
+machine: a single agent name, a list of names, `"any"` (no role check, also the default
+when omitted) or `"none"` (no agent publishes; only a human without `--agent`). Commands
+carrying `--agent NAME` (`claude`, `codex` or `agy`) outside that set return `NOT_WRITER`
+(exit 77) before any lock or
 plan lookup; `status`, `check` and `plan` are open to every agent. Without
 `--agent` (a human at a shell) no role check applies. With several writers the
 lock still serializes writes; a plan built by one agent after another one pushed
@@ -166,7 +174,7 @@ commands when a commit is needed. Identity is explicit: no global Git identity i
 read. The default message is `chore: sync shared agent configuration`.
 
 A plan is a new owner-only JSON file outside the source checkout and outside the
-deployment regions (`.claude`, `.codex`, `.agents`, `.config/ai-agent`) of the
+deployment regions (`.claude`, `.codex`, `.agents`, `.gemini`, `.config/ai-agent`) of the
 destination. Nested source under HOME is supported under the
 [Phase 2.7 layout boundary](production-layout.md); backups and local bare remotes
 still may not live inside destination HOME. The plan's parent directory
@@ -203,7 +211,7 @@ The set of synchronized skills is not a list in the engine. It is read from each
 snapshot: every directory `shared/skills/<name>/` that contains a `SKILL.md` is a skill,
 and the mapping for that snapshot is the fixed files plus, per skill, the shared text and
 one wrapper per agent (`dot_claude/skills/<name>/SKILL.md.tmpl`,
-`dot_agents/skills/<name>/SKILL.md.tmpl`). The set is therefore still closed and
+`dot_agents/skills/<name>/SKILL.md.tmpl`, `dot_gemini/skills/<name>/SKILL.md.tmpl`). The set is therefore still closed and
 enumerable at every commit; it just belongs to the commit instead of to the engine.
 The template ships one skill, `dotfiles-sync`, which the engine needs. Every other skill
 is the user's own. A source without the skill directory is treated as having that one.
