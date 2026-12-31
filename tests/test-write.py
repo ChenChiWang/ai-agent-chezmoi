@@ -1251,6 +1251,30 @@ sys.exit(10 if secret else 0)
             self.assertFalse(plan.exists())
         self.assertEqual(before_commit, self.state())
 
+    def make_claude_only_repo(self, prefix='claude-only'):
+        """建立只含 Claude 產品的乾淨 repo、遠端與部署目標，供無 agy 與 Codex 擴充測試共用。"""
+        c_src = self.root / (prefix + '-src')
+        c_dst = self.root / (prefix + '-dst')
+        c_remote = self.root / (prefix + '.git')
+        c_src.mkdir()
+        c_dst.mkdir()
+        for rel in API.mapping('claude')[0]:
+            dest = c_src / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / 'examples/chezmoi' / rel, dest)
+        self.git(c_src, 'init', '-b', 'main')
+        self.git(c_src, 'add', '.')
+        self.git(c_src, 'commit', '-qm', 'claude-only baseline')
+        self.git(self.root, 'init', '--bare', str(c_remote))
+        self.git(c_src, 'push', str(c_remote), 'main')
+        c_cfg = self.root / (prefix + '-cm.toml')
+        c_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', c_cfg, '--source', c_src, '--destination', c_dst,
+                      '--cache', self.root / (prefix + '-cache'),
+                      '--persistent-state', self.root / (prefix + '-state.db'),
+                      '--no-tty', 'apply', '--force'])
+        return c_src, c_dst, c_remote
+
     def test_claude_codex_without_agy_missing_codex_snapshots_refused(self):
         # 遠端 commit 拿掉全部 Codex 來源（profile 與 repository_profile 皆為預設 claude-codex）：
         # 與 29f3563 相同，回傳 BLOCKED_LAYOUT（exit 65）且不動狀態
@@ -1266,24 +1290,7 @@ sys.exit(10 if secret else 0)
         self.assertEqual(before, self.state())
         # HEAD 與工作目錄都缺少全部 Codex 來源（claude-only repo，以 claude-codex 執行）：
         # 同樣拒絕（BLOCKED_LAYOUT，exit 65；29f3563 在 state() 階段因缺檔回 IO_ERROR，exit 70）
-        c_src, c_dst, c_remote = self.root / 'claude-only-src', self.root / 'claude-only-dst', self.root / 'claude-only.git'
-        c_src.mkdir()
-        c_dst.mkdir()
-        for rel in API.mapping('claude')[0]:
-            dest = c_src / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(REPO / 'examples/chezmoi' / rel, dest)
-        self.git(c_src, 'init', '-b', 'main')
-        self.git(c_src, 'add', '.')
-        self.git(c_src, 'commit', '-qm', 'claude-only baseline')
-        self.git(self.root, 'init', '--bare', str(c_remote))
-        self.git(c_src, 'push', str(c_remote), 'main')
-        c_cfg = self.root / 'claude-only-cm.toml'
-        c_cfg.write_text('umask = 0o022\n', encoding='utf-8')
-        self.run_cmd(['chezmoi', '--config', c_cfg, '--source', c_src, '--destination', c_dst,
-                      '--cache', self.root / 'claude-only-cache',
-                      '--persistent-state', self.root / 'claude-only-state.db',
-                      '--no-tty', 'apply', '--force'])
+        c_src, c_dst, c_remote = self.make_claude_only_repo()
         before_c = self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote))
         for op in ('in', 'push'):
             plan = self.root / ('claude-only-%s.json' % op)
@@ -1295,6 +1302,95 @@ sys.exit(10 if secret else 0)
             self.assertIn(b'BLOCKED_LAYOUT', out_c)
             self.assertFalse(plan.exists())
         self.assertEqual(before_c, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+
+    def test_claude_only_codex_expansion_push_and_incoming(self):
+        # 產品集合規則適用於所有產品：Claude-only 來源加入完整 Codex 產品後，可直接以 push 發布並由第二台接收
+        c_src, c_dst, c_remote = self.make_claude_only_repo('codex-expand')
+        before_dst = self.snapshot_roots(('destination', c_dst))
+        # 在 push 前從同一個遠端建立第二份 clone（仍在 Claude-only）
+        clone_src, clone_dst = self.root / 'codex-expand-clone-src', self.root / 'codex-expand-clone-dst'
+        clone_dst.mkdir()
+        self.git(self.root, 'clone', '-b', 'main', str(c_remote), str(clone_src))
+        clone_cfg = self.root / 'codex-expand-clone-cm.toml'
+        clone_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', clone_cfg, '--source', clone_src, '--destination', clone_dst,
+                      '--cache', self.root / 'codex-expand-clone-cache',
+                      '--persistent-state', self.root / 'codex-expand-clone-state.db',
+                      '--no-tty', 'apply', '--force'])
+        self.assertFalse((clone_dst / '.codex').exists())
+        self.assertFalse((clone_dst / '.agents').exists())
+        # 在工作目錄加入完整 Codex 產品（不 commit）
+        codex_sources = [p for p in API.mapping('claude-codex')[0] if p not in API.mapping('claude')[0]]
+        for rel in codex_sources:
+            dest = c_src / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / 'examples/chezmoi' / rel, dest)
+        # status（--profile claude-codex）回報未 commit 的 Codex 來源與缺少的 Codex 目標（DRIFT，exit 2）
+        status_out = self.raw(['status', '--source', c_src, '--destination', c_dst,
+                               '--profile', 'claude-codex', '--scanner', self.scanner], expected=2)
+        self.assertEqual(status_out.splitlines(), [
+            'SOURCE: .chezmoitemplates/ai/adapters/codex.md staged=clean working=changed',
+            'SOURCE: dot_codex/AGENTS.md.tmpl staged=clean working=changed',
+            'SOURCE: dot_agents/skills/dotfiles-sync/SKILL.md.tmpl staged=clean working=changed',
+            'TARGET: .codex/AGENTS.md missing',
+            'TARGET: .agents/skills/dotfiles-sync/SKILL.md missing',
+            'DRIFT: generated files differ; no changes applied',
+        ])
+        # plan --operation push 與 push 發布擴充並部署 Codex 目標
+        push_plan = self.root / 'codex-expand-push.json'
+        push_out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push',
+                                 '--source', c_src, '--destination', c_dst,
+                                 '--remote', c_remote, '--branch', 'main',
+                                 '--profile', 'claude-codex', '--plan', push_plan, '--scanner', self.scanner,
+                                 '--author-name', 'Fixture', '--author-email', 'fixture@example.test'])
+        for rel in codex_sources:
+            self.assertIn(('SOURCE: %s before=absent' % rel).encode(), push_out)
+        self.assertIn(b'TARGET: .codex/AGENTS.md sha256=', push_out)
+        self.assertIn(b'TARGET: .agents/skills/dotfiles-sync/SKILL.md sha256=', push_out)
+        self.assertEqual(push_out.count(b' created'), 2)
+        push_id = hashlib.sha256(push_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'push', '--source', c_src, '--destination', c_dst,
+                      '--remote', c_remote, '--branch', 'main',
+                      '--profile', 'claude-codex', '--plan', push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test', '--approve', push_id])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', c_src, '--destination', c_dst,
+                                              '--profile', 'claude-codex', '--scanner', self.scanner]))
+        expected_agents = (API.BANNER + API.decode_shared((c_src / REL).read_bytes()) + b'\n'
+                           + API.decode_shared((c_src / '.chezmoitemplates/ai/adapters/codex.md').read_bytes()))
+        expected_skill = API.decode_shared((c_src / '.chezmoitemplates/ai/shared/skills/dotfiles-sync/SKILL.md').read_bytes())
+        self.assertEqual((c_dst / '.codex/AGENTS.md').read_bytes(), expected_agents)
+        self.assertEqual((c_dst / '.agents/skills/dotfiles-sync/SKILL.md').read_bytes(), expected_skill)
+        after_dst = self.snapshot_roots(('destination', c_dst))
+        for key, value in before_dst.items():
+            if key.startswith('destination/.claude/'):
+                self.assertEqual(after_dst[key], value, key)
+        # 第二份 clone 停在 --profile claude（未設 repository_profile）：拒絕且不寫任何檔案
+        before_clone = self.snapshot_roots(('source', clone_src), ('destination', clone_dst), ('remote', c_remote))
+        blocked_plan = self.root / 'codex-expand-blocked.json'
+        blocked_out = self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                                    '--source', clone_src, '--destination', clone_dst,
+                                    '--remote', c_remote, '--branch', 'main',
+                                    '--profile', 'claude', '--plan', blocked_plan, '--scanner', self.scanner],
+                                   expected=66)
+        self.assertIn(b'BLOCKED_OUT_OF_SCOPE_HISTORY', blocked_out)
+        self.assertFalse(blocked_plan.exists())
+        self.assertEqual(before_clone,
+                         self.snapshot_roots(('source', clone_src), ('destination', clone_dst), ('remote', c_remote)))
+        # 同一份第二 clone 改用 --profile claude-codex：接收 commit、結束於 NO_CHANGES 且 Codex 目標相同
+        in_plan = self.root / 'codex-expand-in.json'
+        self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                      '--source', clone_src, '--destination', clone_dst,
+                      '--remote', c_remote, '--branch', 'main',
+                      '--profile', 'claude-codex', '--plan', in_plan, '--scanner', self.scanner])
+        in_id = hashlib.sha256(in_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'in', '--source', clone_src, '--destination', clone_dst,
+                      '--remote', c_remote, '--branch', 'main',
+                      '--profile', 'claude-codex', '--plan', in_plan, '--scanner', self.scanner,
+                      '--approve', in_id])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', clone_src, '--destination', clone_dst,
+                                              '--profile', 'claude-codex', '--scanner', self.scanner]))
+        self.assertEqual((clone_dst / '.codex/AGENTS.md').read_bytes(), expected_agents)
+        self.assertEqual((clone_dst / '.agents/skills/dotfiles-sync/SKILL.md').read_bytes(), expected_skill)
 
 
     # ---- skill 集合由 source 的目錄決定：新增、移除、碰撞與收編 ----

@@ -395,8 +395,9 @@ from their own files and bounded by `--repository-profile`: every product must b
 complete or absent, the set may stay the same or grow along history and from `HEAD` to
 the working tree, and shrinking or partial products are refused with `BLOCKED_LAYOUT`
 (exit 65); targets are rendered only for products present in both `--profile` and the
-snapshot. This expands normal `push` history rules for monotonic product expansion only,
-updating the earlier statement in
+snapshot. The rule holds for every product, so a Codex product added to a Claude-only
+source is published and received in the same way. This expands normal `push` history
+rules for monotonic product expansion only, updating the earlier statement in
 [Phase 2.6 migration readiness](history/migration-readiness.md) (which remains untouched
 as a historical record).
 
