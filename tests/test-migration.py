@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / 'examples/chezmoi'
+AGY_REFERENCE = ROOT / 'examples/agy'
 SCRIPTS = REFERENCE / '.chezmoitemplates/ai/shared/scripts'
 ENGINE = SCRIPTS / 'sync.sh'
 API = runpy.run_path(str(SCRIPTS / 'scan-secrets.py'))
@@ -678,6 +679,355 @@ sys.exit(10 if secret else 0)
         path.write_bytes(original.replace(b'name: sample-notes', b'name: another-name'))
         (self.dst / '.claude/skills/sample-notes/SKILL.md').write_bytes(path.read_bytes())
         refused(66, b'BLOCKED_INVENTORY_MISMATCH', 'front-matter')
+
+
+    # ---- 第三個產品 agy（#50 第二階段）：examples/agy 與 enable-agy 轉換 ----
+
+    def agy_migration(self, command, expected=0, profile='claude-codex-agy', backup=None,
+                      reference=None, mode='enable-agy', src=None, dst=None, extra=()):
+        backup = backup or (self.root / 'agy-expansion')
+        src, dst = src or self.src, dst or self.dst
+        args = ['sh', ENGINE, 'migration', command, '--source', src, '--destination', dst,
+                '--backup', backup, '--branch', 'main', '--profile', profile, '--scanner', self.scanner]
+        if command == 'plan':
+            args += ['--reference', reference or AGY_REFERENCE, '--mode', mode]
+        else:
+            token = hashlib.sha256((backup / 'manifest.json').read_bytes()).hexdigest()
+            args += ['--approve', token]
+        return self.run_command(args + list(extra), expected)
+
+    def committed_claude_codex(self):
+        # 已 commit 的 claude-codex v2 source，與部署目標一致
+        self.convert()
+        expansion = self.root / 'codex-base'
+        self.migration('plan', profile='claude-codex', backup=expansion)
+        self.migration('apply', profile='claude-codex', backup=expansion)
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'synthetic claude-codex v2 baseline')
+        self.assertIn(b'NO_CHANGES', self.status('claude-codex'))
+
+    def committed_codex_only(self):
+        # 建立只含 codex（無 .claude/settings.json）的乾淨 v2 source 與部署目標
+        src = self.root / 'codex-only-src'
+        dst = self.root / 'codex-only-dst'
+        src.mkdir()
+        dst.mkdir()
+        files, _ = API['mapping']('codex')
+        for rel in files:
+            target = src / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REFERENCE / rel, target)
+        self.run_command(['git', '-C', src, 'init', '-b', 'main'])
+        self.run_command(['git', '-C', src, 'add', '.'])
+        self.run_command(['git', '-C', src, 'commit', '-qm', 'synthetic codex-only baseline'])
+        config = self.root / 'codex-config.toml'
+        config.write_text('umask = 0o022\n')
+        self.run_command(['chezmoi', '--config', config, '--source', src, '--destination', dst,
+                          '--cache', self.root / 'codex-cache', '--persistent-state', self.root / 'codex-state.db',
+                          '--refresh-externals=never', '--no-tty', 'apply', '--force'])
+        return src, dst
+
+    def snapshot_tree(self, src, dst):
+        result = {}
+        for label, root in [('source', src), ('target', dst)]:
+            for p in root.rglob('*'):
+                if p.is_symlink():
+                    result[label + '/' + p.relative_to(root).as_posix()] = ('symlink', os.readlink(p))
+                elif p.is_file():
+                    result[label + '/' + p.relative_to(root).as_posix()] = (p.read_bytes(), p.stat().st_mode)
+        return result
+
+    def expected_gemini_rules(self, src):
+        return (API['BANNER']
+                + API['decode_shared']((src / '.chezmoitemplates/ai/shared/instructions.md').read_bytes())
+                + b'\n'
+                + API['decode_shared']((AGY_REFERENCE / '.chezmoitemplates/ai/adapters/agy.md').read_bytes()))
+
+    def test_enable_agy_claude_codex_apply_verify_and_rollback(self):
+        self.committed_claude_codex()
+        before = self.state()
+        old_ignore = (self.src / '.chezmoiignore').read_bytes()
+        agy_backup = self.root / 'agy-backup'
+        output = self.agy_migration('plan', profile='claude-codex-agy', backup=agy_backup)
+        self.assertEqual(before, self.state())
+        self.assertIn(b'SOURCE: .chezmoitemplates/ai/adapters/agy.md create', output)
+        self.assertIn(b'SOURCE: dot_gemini/GEMINI.md.tmpl create', output)
+        self.assertIn(b'SOURCE: .chezmoiignore replace', output)
+        self.assertIn(b'TARGET: .gemini/GEMINI.md create', output)
+        self.agy_migration('apply', profile='claude-codex-agy', backup=agy_backup)
+        self.agy_migration('verify', profile='claude-codex-agy', backup=agy_backup)
+        # apply 不動 HEAD／index：此時目標零 drift（exit 0，沒有 TARGET 行），commit 之後才是 NO_CHANGES
+        pre_commit_status = self.status('claude-codex-agy')
+        self.assertIn(b'OK: source changes within v2 scope', pre_commit_status)
+        self.assertNotIn(b'TARGET:', pre_commit_status)
+        self.assertEqual((self.dst / '.gemini/GEMINI.md').read_bytes(), self.expected_gemini_rules(self.src))
+        for skill in FIXTURE_SKILLS:
+            self.assertEqual((self.dst / ('.gemini/skills/' + skill + '/SKILL.md')).read_bytes(),
+                             (self.dst / ('.claude/skills/' + skill + '/SKILL.md')).read_bytes())
+        expected_ignore = old_ignore + b'\n# agy exclusions\n' + (AGY_REFERENCE / '.chezmoiignore').read_bytes()
+        self.assertEqual((self.src / '.chezmoiignore').read_bytes(), expected_ignore)
+        self.assertEqual((self.src / '.chezmoiignore').read_bytes().count(b'# agy exclusions'), 1)
+        after = self.state()
+        for key, value in before.items():
+            if key.startswith(('target/.claude/', 'target/.codex/', 'target/.agents/', 'target/.config/ai-agent/')):
+                self.assertEqual(after[key], value, key)
+        self.cm('apply', '--force')
+        self.assertEqual(after, self.state())
+        # enable-agy 的 backup 不是給 offline baseline 用的（發布不經過 baseline_manifest）
+        token = hashlib.sha256((agy_backup / 'manifest.json').read_bytes()).hexdigest()
+        bad_in = self.run_command(['sh', ENGINE, 'plan', '--operation', 'in', '--offline',
+                                   '--source', self.src, '--destination', self.dst, '--branch', 'main',
+                                   '--profile', 'claude-codex-agy', '--baseline', agy_backup, '--baseline-id', token,
+                                   '--plan', self.root / 'bad-agy-in.json', '--scanner', self.scanner], 65)
+        self.assertIn(b'INVALID_BASELINE', bad_in)
+        self.run_command(['sh', ENGINE, 'plan', '--operation', 'push', '--offline',
+                          '--source', self.src, '--destination', self.dst, '--branch', 'main',
+                          '--profile', 'claude-codex-agy', '--baseline', agy_backup, '--baseline-id', token,
+                          '--plan', self.root / 'bad-agy-push.json', '--scanner', self.scanner], 64)
+        self.agy_migration('rollback', profile='claude-codex-agy', backup=agy_backup)
+        self.assertEqual(before, self.state())
+        self.assertFalse((self.src / 'dot_gemini').exists())
+        self.assertFalse((self.dst / '.gemini').exists())
+        # 重新套用並 commit 後，新 profile 的 status 回報 NO_CHANGES
+        second_backup = self.root / 'agy-backup-committed'
+        self.agy_migration('plan', profile='claude-codex-agy', backup=second_backup)
+        self.agy_migration('apply', profile='claude-codex-agy', backup=second_backup)
+        self.agy_migration('verify', profile='claude-codex-agy', backup=second_backup)
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'synthetic commit enable-agy')
+        self.assertIn(b'NO_CHANGES', self.status('claude-codex-agy'))
+
+    def test_enable_agy_claude_only_and_codex_only(self):
+        # claude -> claude-agy
+        self.convert()
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'synthetic claude-only baseline')
+        before_claude = self.state()
+        claude_backup = self.root / 'claude-agy-backup'
+        self.agy_migration('plan', profile='claude-agy', backup=claude_backup)
+        self.agy_migration('apply', profile='claude-agy', backup=claude_backup)
+        self.agy_migration('verify', profile='claude-agy', backup=claude_backup)
+        claude_status = self.status('claude-agy')
+        self.assertIn(b'OK: source changes within v2 scope', claude_status)
+        self.assertNotIn(b'TARGET:', claude_status)
+        self.assertEqual((self.dst / '.gemini/GEMINI.md').read_bytes(), self.expected_gemini_rules(self.src))
+        self.assertFalse((self.dst / '.codex/AGENTS.md').exists())
+        self.assertFalse((self.src / 'dot_codex').exists())
+        after_claude = self.state()
+        self.cm('apply', '--force')
+        self.assertEqual(after_claude, self.state())
+        self.agy_migration('rollback', profile='claude-agy', backup=claude_backup)
+        self.assertEqual(before_claude, self.state())
+
+        # codex -> codex-agy（沒有 .claude/settings.json）
+        codex_src, codex_dst = self.committed_codex_only()
+        self.assertFalse((codex_dst / '.claude').exists())
+        before_codex = self.snapshot_tree(codex_src, codex_dst)
+        codex_backup = self.root / 'codex-agy-backup'
+        self.agy_migration('plan', profile='codex-agy', backup=codex_backup, src=codex_src, dst=codex_dst)
+        self.agy_migration('apply', profile='codex-agy', backup=codex_backup, src=codex_src, dst=codex_dst)
+        self.agy_migration('verify', profile='codex-agy', backup=codex_backup, src=codex_src, dst=codex_dst)
+        status_out = self.run_command(['sh', codex_dst / '.config/ai-agent/bin/sync.sh', 'status',
+                                       '--source', codex_src, '--destination', codex_dst,
+                                       '--profile', 'codex-agy', '--scanner', self.scanner])
+        self.assertIn(b'OK: source changes within v2 scope', status_out)
+        self.assertNotIn(b'TARGET:', status_out)
+        self.assertFalse((codex_dst / '.claude').exists())
+        self.assertEqual((codex_dst / '.gemini/GEMINI.md').read_bytes(), self.expected_gemini_rules(codex_src))
+        self.assertEqual((codex_dst / '.gemini/skills/dotfiles-sync/SKILL.md').read_bytes(),
+                         (codex_dst / '.agents/skills/dotfiles-sync/SKILL.md').read_bytes())
+        self.agy_migration('rollback', profile='codex-agy', backup=codex_backup, src=codex_src, dst=codex_dst)
+        self.assertEqual(before_codex, self.snapshot_tree(codex_src, codex_dst))
+
+    def test_enable_agy_refusals(self):
+        self.committed_claude_codex()
+        def refused(expected, label, name, profile='claude-codex-agy', reference=None):
+            before = self.state()
+            backup = self.root / ('refused-' + name)
+            out = self.agy_migration('plan', expected=expected, profile=profile, backup=backup, reference=reference)
+            self.assertIn(label, out)
+            self.assertEqual(before, self.state())
+            self.assertFalse(backup.exists())
+
+        # 不合法的 profile 轉換
+        refused(65, b'INVALID_PROFILE_TRANSITION', 'agy-only', profile='agy')
+        refused(65, b'INVALID_PROFILE_TRANSITION', 'claude-codex', profile='claude-codex')
+
+        # 目標碰撞：既有的 .gemini/GEMINI.md
+        gemini_target = self.dst / '.gemini/GEMINI.md'
+        gemini_target.parent.mkdir(parents=True, exist_ok=True)
+        gemini_target.write_bytes(b'existing independent Gemini rules\n')
+        refused(66, b'BLOCKED_TARGET_COLLISION', 'existing-target')
+        gemini_target.unlink()
+        gemini_target.parent.rmdir()
+
+        # 來源已存在 dot_gemini/ 檔案
+        self.put('dot_gemini/GEMINI.md.tmpl', API['wrapper']('dot_gemini/GEMINI.md.tmpl'))
+        refused(66, b'BLOCKED_EXISTING_AGY', 'existing-source')
+        (self.src / 'dot_gemini/GEMINI.md.tmpl').unlink()
+        (self.src / 'dot_gemini').rmdir()
+
+        # 舊目標有 drift
+        claude_target = self.dst / '.claude/CLAUDE.md'
+        original_claude = claude_target.read_bytes()
+        claude_target.write_bytes(b'drifted local claude rules\n')
+        refused(2, b'DRIFT', 'drifted-target')
+        claude_target.write_bytes(original_claude)
+
+        # reference 缺少 adapter
+        bad_ref = self.root / 'bad-agy-ref'
+        shutil.copytree(AGY_REFERENCE, bad_ref)
+        (bad_ref / '.chezmoitemplates/ai/adapters/agy.md').unlink()
+        refused(65, b'INVALID_REFERENCE', 'missing-adapter', reference=bad_ref)
+
+        # 已存在 # agy exclusions 標記的 .chezmoiignore 不可重複附加
+        ignore_path = self.src / '.chezmoiignore'
+        original_ignore = ignore_path.read_bytes()
+        ignore_path.write_bytes(original_ignore + b'\n# agy exclusions\n')
+        refused(66, b'BLOCKED_EXISTING_AGY', 'duplicate-ignore-marker')
+        ignore_path.write_bytes(original_ignore)
+
+        # 已轉換的 source 上再跑第二次必須拒絕
+        first_backup = self.root / 'agy-first'
+        self.agy_migration('plan', profile='claude-codex-agy', backup=first_backup)
+        self.agy_migration('apply', profile='claude-codex-agy', backup=first_backup)
+        refused(66, b'BLOCKED_EXISTING_AGY', 'second-run')
+
+    def test_enable_agy_generates_wrapper_for_added_skill(self):
+        self.committed_claude_codex()
+        body = self.added_skill('sample-notes', homes=('claude', 'agents'))
+        for rel in ('.claude/skills/sample-notes/SKILL.md', '.agents/skills/sample-notes/SKILL.md'):
+            target = self.dst / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(body)
+            target.chmod(0o644)
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'synthetic added skill before agy')
+        self.assertIn(b'NO_CHANGES', self.status('claude-codex'))
+        before = self.state()
+        backup = self.root / 'agy-added-skill'
+        output = self.agy_migration('plan', profile='claude-codex-agy', backup=backup)
+        self.assertIn(b'SOURCE: dot_gemini/skills/sample-notes/SKILL.md.tmpl create', output)
+        self.assertIn(b'TARGET: .gemini/skills/sample-notes/SKILL.md create', output)
+        self.agy_migration('apply', profile='claude-codex-agy', backup=backup)
+        self.agy_migration('verify', profile='claude-codex-agy', backup=backup)
+        skill_status = self.status('claude-codex-agy')
+        self.assertIn(b'OK: source changes within v2 scope', skill_status)
+        self.assertNotIn(b'TARGET:', skill_status)
+        self.assertEqual((self.src / 'dot_gemini/skills/sample-notes/SKILL.md.tmpl').read_bytes(),
+                         API['wrapper']('dot_gemini/skills/sample-notes/SKILL.md.tmpl'))
+        self.assertEqual((self.dst / '.gemini/skills/sample-notes/SKILL.md').read_bytes(), body)
+        after = self.state()
+        self.cm('apply', '--force')
+        self.assertEqual(after, self.state())
+        self.agy_migration('rollback', profile='claude-codex-agy', backup=backup)
+        self.assertEqual(before, self.state())
+
+    def test_examples_agy_wrappers_and_chezmoi_render(self):
+        for rel in ('dot_gemini/GEMINI.md.tmpl', 'dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl'):
+            self.assertEqual((AGY_REFERENCE / rel).read_bytes(), API['wrapper'](rel))
+        overlay_src = self.root / 'overlay-src'
+        overlay_dst = self.root / 'overlay-dst'
+        shutil.copytree(REFERENCE, overlay_src)
+        overlay_dst.mkdir()
+        for rel in ('.chezmoitemplates/ai/adapters/agy.md',
+                    'dot_gemini/GEMINI.md.tmpl',
+                    'dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl'):
+            dest = overlay_src / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(AGY_REFERENCE / rel, dest)
+        ignore_path = overlay_src / '.chezmoiignore'
+        ignore_path.write_bytes(ignore_path.read_bytes() + b'\n# agy exclusions\n'
+                                + (AGY_REFERENCE / '.chezmoiignore').read_bytes())
+        config = self.root / 'overlay-config.toml'
+        config.write_text('umask = 0o022\n')
+        self.run_command(['chezmoi', '--config', config, '--source', overlay_src, '--destination', overlay_dst,
+                          '--cache', self.root / 'overlay-cache', '--persistent-state', self.root / 'overlay-state.db',
+                          '--refresh-externals=never', '--no-tty', 'apply', '--force'])
+        actual = sorted(p.relative_to(overlay_dst).as_posix() for p in overlay_dst.rglob('*') if p.is_file())
+        self.assertEqual(actual, sorted(API['mapping']('claude-codex-agy')[1]))
+
+    def test_agy_upgrade_order_and_repository_profile_on_second_machine(self):
+        # 驗證文件裡的升級順序與結果碼：
+        # 1. 兩台機器先在 claude-codex（已收到第一階段引擎）
+        # 2. 第一台做 enable-agy 轉換並用正常 push plan 發布
+        # 3. 第二台若未設 repository_profile 會看到 BLOCKED_OUT_OF_SCOPE_HISTORY；
+        #    設 repository_profile=claude-codex-agy 後套用並維持 NO_CHANGES，且不建立任何 .gemini 目標
+        self.committed_claude_codex()
+        remote = self.root / 'agy-remote.git'
+        self.run_command(['git', 'init', '--bare', '-b', 'main', remote])
+        self.git('push', str(remote), 'main')
+
+        # 第二台機器：clone 自同一遠端，部署 claude-codex（沒有 .gemini/）
+        m2_src = self.root / 'machine2-src'
+        m2_dst = self.root / 'machine2-dst'
+        m2_dst.mkdir()
+        self.run_command(['git', 'clone', str(remote), m2_src])
+        config = self.root / 'm2-config.toml'
+        config.write_text('umask = 0o022\n')
+        self.run_command(['chezmoi', '--config', config, '--source', m2_src, '--destination', m2_dst,
+                          '--cache', self.root / 'm2-cache', '--persistent-state', self.root / 'm2-state.db',
+                          '--refresh-externals=never', '--no-tty', 'apply', '--force'])
+        m2_engine = m2_dst / '.config/ai-agent/bin/sync.sh'
+        self.assertIn(b'NO_CHANGES', self.run_command(['sh', m2_engine, 'status', '--source', m2_src,
+                                                       '--destination', m2_dst, '--profile', 'claude-codex',
+                                                       '--scanner', self.scanner]))
+        self.assertFalse((m2_dst / '.gemini').exists())
+
+        # 第一台執行 enable-agy 轉換，並直接透過 push plan 發布（不需要 --baseline）
+        backup = self.root / 'm1-agy-backup'
+        self.agy_migration('plan', profile='claude-codex-agy', backup=backup)
+        self.agy_migration('apply', profile='claude-codex-agy', backup=backup)
+        self.agy_migration('verify', profile='claude-codex-agy', backup=backup)
+        m1_engine = self.dst / '.config/ai-agent/bin/sync.sh'
+        push_plan = self.root / 'm1-push-plan.json'
+        self.run_command(['sh', m1_engine, 'plan', '--operation', 'push',
+                          '--source', self.src, '--destination', self.dst,
+                          '--remote', remote, '--branch', 'main', '--profile', 'claude-codex-agy',
+                          '--plan', push_plan, '--scanner', self.scanner,
+                          '--author-name', 'Fixture', '--author-email', 'fixture@example.test',
+                          '--message', 'chore: enable agy'])
+        push_id = hashlib.sha256(push_plan.read_bytes()).hexdigest()
+        self.run_command(['sh', m1_engine, 'push',
+                          '--source', self.src, '--destination', self.dst,
+                          '--remote', remote, '--branch', 'main', '--profile', 'claude-codex-agy',
+                          '--plan', push_plan, '--scanner', self.scanner,
+                          '--author-name', 'Fixture', '--author-email', 'fixture@example.test',
+                          '--message', 'chore: enable agy', '--approve', push_id])
+        self.assertIn(b'NO_CHANGES', self.status('claude-codex-agy'))
+
+        # 第二台未設 repository_profile：面對轉換 commit 看到 BLOCKED_OUT_OF_SCOPE_HISTORY（exit 66）
+        m2_before = self.snapshot_tree(m2_src, m2_dst)
+        bad_plan = self.root / 'm2-blocked-plan.json'
+        out = self.run_command(['sh', m2_engine, 'plan', '--operation', 'in',
+                                '--source', m2_src, '--destination', m2_dst,
+                                '--remote', remote, '--branch', 'main', '--profile', 'claude-codex',
+                                '--plan', bad_plan, '--scanner', self.scanner], 66)
+        self.assertIn(b'BLOCKED_OUT_OF_SCOPE_HISTORY', out)
+        self.assertFalse(bad_plan.exists())
+        self.assertEqual(m2_before, self.snapshot_tree(m2_src, m2_dst))
+
+        # 第二台設 repository_profile=claude-codex-agy、保留 profile=claude-codex：
+        # 套用 commit 後維持 NO_CHANGES，且不會建立任何 .gemini 目標
+        in_plan = self.root / 'm2-in-plan.json'
+        self.run_command(['sh', m2_engine, 'plan', '--operation', 'in',
+                          '--source', m2_src, '--destination', m2_dst,
+                          '--remote', remote, '--branch', 'main',
+                          '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                          '--plan', in_plan, '--scanner', self.scanner])
+        in_id = hashlib.sha256(in_plan.read_bytes()).hexdigest()
+        self.run_command(['sh', m2_engine, 'in',
+                          '--source', m2_src, '--destination', m2_dst,
+                          '--remote', remote, '--branch', 'main',
+                          '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                          '--plan', in_plan, '--scanner', self.scanner, '--approve', in_id])
+        self.assertIn(b'NO_CHANGES', self.run_command(['sh', m2_engine, 'status', '--source', m2_src,
+                                                       '--destination', m2_dst,
+                                                       '--profile', 'claude-codex',
+                                                       '--repository-profile', 'claude-codex-agy',
+                                                       '--scanner', self.scanner]))
+        self.assertFalse((m2_dst / '.gemini').exists())
+        self.assertTrue((m2_src / '.chezmoitemplates/ai/adapters/agy.md').is_file())
 
 
 if __name__ == '__main__':

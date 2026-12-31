@@ -1,11 +1,12 @@
 [English](./README.md) | **繁體中文**
 
-# Claude Code + Codex 設定同步（chezmoi）
+# Claude Code + Codex + Antigravity CLI 設定同步（chezmoi）
 
-把 Claude Code 與 Codex 的**可攜設定**（全域指示、skills、settings）放進一份 chezmoi source，
-同步到你的每一台機器，並讓 agent 自己在**開工與收工時安全地同步**：
+把 Claude Code、Codex 與 Antigravity CLI（`agy`）的**可攜設定**（全域指示、skills、settings）
+放進一份 chezmoi source，同步到你的每一台機器，並讓 agent 自己在**開工與收工時安全地同步**：
 開工先拉最新、收工經你核准後才發布。macOS、Linux 與透過 WSL 的 Windows 可以完整同步；原生 Windows
 經 Git Bash 也可以完整同步（experimental），或只跟隨共用規則。見[平台](#平台)。
+Antigravity CLI（`agy`）支援為新增功能，尚未在實機上執行；不支援 Gemini CLI。
 
 ## 讓 agent 幫你上線（推薦）
 
@@ -27,23 +28,26 @@ sandbox、不會替你核准。
 
 ## 它做什麼
 
-一份 source 產生兩個 agent 的設定：
+一份 source 依 `profile` 產生各已啟用 agent 的設定：
 
 | source（`.chezmoitemplates/ai/`） | 產生到 |
 |---|---|
 | `shared/instructions.md` + `adapters/claude.md` | `~/.claude/CLAUDE.md` |
 | `shared/instructions.md` + `adapters/codex.md` | `~/.codex/AGENTS.md` |
-| `shared/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` 與 `~/.agents/skills/<name>/` |
+| `shared/instructions.md` + `adapters/agy.md`（透過 [`examples/agy/`](./examples/agy/) 啟用） | `~/.gemini/GEMINI.md` |
+| `shared/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/`、`~/.agents/skills/<name>/` 與 `~/.gemini/skills/<name>/` |
 | `shared/scripts/`（同步引擎、secret scanner） | `~/.config/ai-agent/bin/` |
 | `dot_claude/settings.json` | `~/.claude/settings.json` |
 
 **不同步**：`~/.claude.json`、`.credentials.json`、`settings.local.json`、`~/.codex/auth.json`、
+`~/.gemini/antigravity-cli/`、`~/.gemini/config/`、`~/.gemini/settings.json`、`~/.gemini/oauth_creds.json`、
 sessions／history／cache／plugins，以及任何 `*.key`、`*.pem`、`*.token`。完整清單見
-[`examples/chezmoi/.chezmoiignore`](./examples/chezmoi/.chezmoiignore)。憑證與 MCP token 每台機器各自設定。
+[`examples/chezmoi/.chezmoiignore`](./examples/chezmoi/.chezmoiignore) 與
+[`examples/agy/.chezmoiignore`](./examples/agy/.chezmoiignore)。憑證與 MCP token 每台機器各自設定。
 
 **MCP server 也不同步。**可攜的只有 server 的定義：執行檔、token 與 OAuth 狀態本來就必須存在於每台機器上，
-而且兩個產品都把使用者層級的定義放在自己會持續改寫的檔案裡（`~/.claude.json`、`~/.codex/config.toml`），
-由 source 產生的檔案無法接管。建議改在私有的 `shared/instructions.md` 放一份簡短的清單：預期要有哪些
+而且各產品都把使用者層級的定義放在自己會持續改寫的檔案裡（`~/.claude.json`、`~/.codex/config.toml`、
+`~/.gemini/antigravity-cli/`、`~/.gemini/config/`），由 source 產生的檔案無法接管。建議改在私有的 `shared/instructions.md` 放一份簡短的清單：預期要有哪些
 server、各自怎麼安裝、需要哪些環境變數的名稱（不寫值），agent 就能在需要的機器或專案上新增。這是 agent
 遵守的指示，不是引擎強制執行的檢查。claude.ai 帳號上設定的 connector 與專案自己的 `.mcp.json` 不屬於
 本機的使用者設定，這裡沒有需要同步的東西。
@@ -107,8 +111,8 @@ mode bits（見 [`docs/sync-v2.md`](./docs/sync-v2.md) 的平台層）。在原�
 
 | 值 | 意義 | 適合 |
 |---|---|---|
-| `"claude"` 或 `"codex"` | 只有它可以 `in`／`push`，另一個只記錄並回報待發布 | 一主一輔（建議起點） |
-| `["claude", "codex"]` | 兩邊都可以；一邊剛推完，另一邊的 plan 會過期重建 | 兩邊平等使用 |
+| `"claude"`、`"codex"` 或 `"agy"` | 只有它可以 `in`／`push`，其他只記錄並回報待發布 | 一主一輔（建議起點） |
+| `["claude", "codex"]`（或 `claude`、`codex`、`agy` 任一子集） | 清單內的都可以；一邊剛推完，另一邊的 plan 會過期重建 | 多個 agent 平等使用 |
 | `"any"` 或省略 | 不檢查角色 | 只用一個 agent 的機器 |
 | `"none"` | agent 一律不發布，由你不帶 `--agent` 自己跑 `push` | 發布永遠由人做 |
 
@@ -116,10 +120,12 @@ mode bits（見 [`docs/sync-v2.md`](./docs/sync-v2.md) 的平台層）。在原�
 metadata 仍要人工核准）。只有你是私有 repo 唯一推送者時才開：能推到那個 repo 的人，就能改所有機器上
 agent 的指令。
 
-其他欄位：`profile` 填 `claude`、`codex` 或 `claude-codex`；`plan_dir` 必須在 source 之外，也不能在
-`.claude`、`.codex`、`.agents`、`.config/ai-agent` 之下；`remote` 用 `ssh://` 或 `git@host:path`。
-Codex 預設 sandbox 沒有網路也不能寫 HOME，所以 `check` 會回 `CHECK_SKIPPED`，讓 Claude 當 writer 即可，
-不要為了同步放寬 sandbox。
+其他欄位：`profile` 填 `claude`、`codex`、`claude-codex`、`agy`、`claude-agy`、`codex-agy` 或
+`claude-codex-agy`（若 repo 包含比本機部署更多的產品，可用 `repository_profile` 指定超集）；`plan_dir`
+必須在 source 之外，也不能在 `.claude`、`.codex`、`.agents`、`.gemini`、`.config/ai-agent` 之下；
+`remote` 用 `ssh://` 或 `git@host:path`。Codex 預設 sandbox 沒有網路也不能寫 HOME，所以 `check` 會回
+`CHECK_SKIPPED`，讓 Claude 當 writer 即可，不要為了同步放寬 sandbox。Antigravity CLI（`agy`）支援為
+新增功能，尚未在實機上執行；既有 source 啟用步驟見 [Enabling agy](./docs/sync-v2.md#enabling-agy)。
 
 ## 日常使用
 
@@ -181,7 +187,8 @@ rollback，另見 [migration readiness](./docs/history/migration-readiness.md)�
 | [`setup/AGENT-SETUP.md`](./setup/AGENT-SETUP.md) | 給 agent 的上線手冊，每步標明「agent 做」或「問使用者」 |
 | [`docs/new-machine.md`](./docs/new-machine.md) | 給人的上線與驗收指南、結果碼對照表、跨機器端到端測試 |
 | [`docs/wsl.md`](./docs/wsl.md) | Windows：WSL 上線、WSL 模式的 VS Code、原生跟隨模式、已知限制、驗證紀錄 |
-| [`docs/sync-v2.md`](./docs/sync-v2.md) | 引擎契約：profile、參數檔、角色、plan、lock、復原 |
+| [`docs/sync-v2.md`](./docs/sync-v2.md) | 引擎契約：profile、參數檔、角色、plan、lock、復原、啟用 `agy` |
+| [`examples/agy/`](./examples/agy/README.md) | Antigravity CLI（`agy`）參考覆蓋層，透過 `migration --mode enable-agy` 套用（非獨立 source） |
 | [`docs/secret-scanner.md`](./docs/secret-scanner.md) | scanner 契約與測試 |
 | [`docs/production-layout.md`](./docs/production-layout.md) | source 位於 HOME 之下時的安全邊界 |
 | [`docs/architecture-adjustment-plan.md`](./docs/architecture-adjustment-plan.md) | 2026-09-26 架構調整計畫與執行紀錄 |

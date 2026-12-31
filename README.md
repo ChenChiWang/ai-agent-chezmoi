@@ -1,13 +1,15 @@
 **English** | [繁體中文](./README.zh-TW.md)
 
-# Claude Code + Codex configuration sync (chezmoi)
+# Claude Code + Codex + Antigravity CLI configuration sync (chezmoi)
 
-Keep the **portable parts** of your Claude Code and Codex configuration (global
-instructions, skills, settings) in one chezmoi source, sync it to every machine you
-use, and let the agents themselves **sync safely at the start and end of work**: pull
-before starting, publish only after you approve. Full sync runs on macOS, Linux and
-Windows through WSL, and experimentally on native Windows through Git Bash; a Windows host
-can also just follow the shared rules. See [Platforms](#platforms).
+Keep the **portable parts** of your Claude Code, Codex and Antigravity CLI (`agy`)
+configuration (global instructions, skills, settings) in one chezmoi source, sync it to
+every machine you use, and let the agents themselves **sync safely at the start and end
+of work**: pull before starting, publish only after you approve. Full sync runs on macOS,
+Linux and Windows through WSL, and experimentally on native Windows through Git Bash; a
+Windows host can also just follow the shared rules. See [Platforms](#platforms).
+Antigravity CLI (`agy`) support is new and has not run on a real machine yet; Gemini CLI
+is not supported.
 
 ## Let an agent bring a machine up (recommended)
 
@@ -36,25 +38,30 @@ The manual procedure and the result table are in [`docs/new-machine.md`](./docs/
 
 ## What it does
 
-One source renders the configuration of both agents:
+One source renders the configuration of each enabled agent (selected by `profile`):
 
 | Source (`.chezmoitemplates/ai/`) | Rendered to |
 |---|---|
 | `shared/instructions.md` + `adapters/claude.md` | `~/.claude/CLAUDE.md` |
 | `shared/instructions.md` + `adapters/codex.md` | `~/.codex/AGENTS.md` |
-| `shared/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/` and `~/.agents/skills/<name>/` |
+| `shared/instructions.md` + `adapters/agy.md` (via [`examples/agy/`](./examples/agy/)) | `~/.gemini/GEMINI.md` |
+| `shared/skills/<name>/SKILL.md` | `~/.claude/skills/<name>/`, `~/.agents/skills/<name>/` and `~/.gemini/skills/<name>/` |
 | `shared/scripts/` (sync engine, secret scanner) | `~/.config/ai-agent/bin/` |
 | `dot_claude/settings.json` | `~/.claude/settings.json` |
 
 **Never synced**: `~/.claude.json`, `.credentials.json`, `settings.local.json`,
-`~/.codex/auth.json`, sessions / history / cache / plugins, and any `*.key`, `*.pem`,
-`*.token`. Full list in [`examples/chezmoi/.chezmoiignore`](./examples/chezmoi/.chezmoiignore).
-Credentials and MCP tokens are configured per machine.
+`~/.codex/auth.json`, `~/.gemini/antigravity-cli/`, `~/.gemini/config/`,
+`~/.gemini/settings.json`, `~/.gemini/oauth_creds.json`, sessions / history / cache /
+plugins, and any `*.key`, `*.pem`, `*.token`. Full lists in
+[`examples/chezmoi/.chezmoiignore`](./examples/chezmoi/.chezmoiignore) and
+[`examples/agy/.chezmoiignore`](./examples/agy/.chezmoiignore). Credentials and MCP
+tokens are configured per machine.
 
 **MCP servers are not synced either.** Only a server's definition is portable: its
-executable, tokens and OAuth state have to exist on each machine anyway, and both
-products keep user-level definitions in files they rewrite themselves (`~/.claude.json`,
-`~/.codex/config.toml`), which a rendered source cannot own. Keep a short list in your
+executable, tokens and OAuth state have to exist on each machine anyway, and each
+product keeps user-level definitions in files it rewrites itself (`~/.claude.json`,
+`~/.codex/config.toml`, `~/.gemini/antigravity-cli/`, `~/.gemini/config/`), which a
+rendered source cannot own. Keep a short list in your
 private `shared/instructions.md` instead: the servers you expect, how to install each
 one, and the names (never the values) of the environment variables it needs. An agent
 can then add a server on the machine or project that needs it. This is an instruction
@@ -130,8 +137,8 @@ during the bring-up, with values you confirmed.
 
 | Value | Meaning | Fits |
 |---|---|---|
-| `"claude"` or `"codex"` | only that agent runs `in` / `push`; the other records and reports what is pending | one primary agent (recommended start) |
-| `["claude", "codex"]` | both may; a plan built after the other agent pushed is simply rebuilt | both agents used equally |
+| `"claude"`, `"codex"` or `"agy"` | only that agent runs `in` / `push`; the others record and report what is pending | one primary agent (recommended start) |
+| `["claude", "codex"]` (or any subset of `claude`, `codex`, `agy`) | those agents may; a plan built after another agent pushed is simply rebuilt | several agents used equally |
 | `"any"` or omitted | no role check | a machine with a single agent |
 | `"none"` | agents never publish; you run `push` yourself without `--agent` | publishing always done by a human |
 
@@ -140,11 +147,15 @@ adapters only; scripts, settings and metadata still need manual approval). Turn 
 only if you are the sole pusher to your private remote: anyone who can push there
 could otherwise change your agents' instructions on every machine.
 
-Other fields: `profile` is `claude`, `codex` or `claude-codex`; `plan_dir` must be
-outside the source and outside `.claude`, `.codex`, `.agents` and `.config/ai-agent`;
-`remote` is `ssh://` or `git@host:path`. Codex runs in a sandbox without network or
-HOME writes by default, so its `check` returns `CHECK_SKIPPED`; make Claude the writer
-instead of widening the sandbox.
+Other fields: `profile` is `claude`, `codex`, `claude-codex`, `agy`, `claude-agy`,
+`codex-agy` or `claude-codex-agy` (`repository_profile` may be any superset of `profile`
+when a repository holds more products than this machine deploys); `plan_dir` must be
+outside the source and outside `.claude`, `.codex`, `.agents`, `.gemini` and
+`.config/ai-agent`; `remote` is `ssh://` or `git@host:path`. Codex runs in a sandbox
+without network or HOME writes by default, so its `check` returns `CHECK_SKIPPED`; make
+Claude the writer instead of widening the sandbox. Antigravity CLI (`agy`) support is
+new and has not run on a real machine yet; see [Enabling agy](./docs/sync-v2.md#enabling-agy)
+for adding it to an existing source.
 
 ## Day to day
 
@@ -216,7 +227,8 @@ it over an existing agent configuration.
 | [`setup/AGENT-SETUP.md`](./setup/AGENT-SETUP.md) | bring-up manual for an agent; each step marked "you do" or "ask the user" |
 | [`docs/new-machine.md`](./docs/new-machine.md) | bring-up and acceptance guide for humans, result-code table, cross-machine end-to-end test (zh-TW) |
 | [`docs/wsl.md`](./docs/wsl.md) | Windows: WSL bring-up, VS Code in WSL mode, the native follower, the native full sync, known limits, verification record (zh-TW) |
-| [`docs/sync-v2.md`](./docs/sync-v2.md) | engine contract: profiles, parameter file, roles, plans, locks, recovery |
+| [`docs/sync-v2.md`](./docs/sync-v2.md) | engine contract: profiles, parameter file, roles, plans, locks, recovery, enabling `agy` |
+| [`examples/agy/`](./examples/agy/README.md) | reference overlay for Antigravity CLI (`agy`), applied via `migration --mode enable-agy` (not a standalone source) |
 | [`docs/secret-scanner.md`](./docs/secret-scanner.md) | scanner contract and tests |
 | [`docs/production-layout.md`](./docs/production-layout.md) | safety boundaries when the source lives under HOME |
 | [`docs/architecture-adjustment-plan.md`](./docs/architecture-adjustment-plan.md) | 2026-09-26 architecture adjustment plan and execution record (zh-TW) |

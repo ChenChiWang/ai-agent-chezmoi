@@ -3,6 +3,34 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-01 — Antigravity CLI (`agy`) engine support, reference overlay and `enable-agy` conversion
+
+Tracking issue #50 (phases 1 and 2). Antigravity CLI (`agy`) support is fixture-tested
+only and has not run on a real machine yet.
+
+- **Phase 1 — engine and profiles**: `scan-secrets.py` and `sync-write.py` now map `agy`
+  as a third product (`adapters/agy.md`, `dot_gemini/GEMINI.md.tmpl`,
+  `dot_gemini/skills/<name>/SKILL.md.tmpl` rendered to `.gemini/GEMINI.md` and
+  `.gemini/skills/<name>/SKILL.md`) with four new profiles (`agy`, `claude-agy`,
+  `codex-agy`, `claude-codex-agy`), `--agent agy` / `writer` support and `.gemini` as a
+  reserved deployment region. `claude`, `codex` and `claude-codex` mappings and outputs
+  are unchanged.
+- **Phase 2 — `examples/agy/` overlay and `enable-agy` conversion**: the `agy` reference
+  files live in `examples/agy/` so `examples/chezmoi/` remains byte-identical.
+  `sync-migrate.py --mode enable-agy` expands an existing v2 source (`claude` ->
+  `claude-agy`, `codex` -> `codex-agy`, `claude-codex` -> `claude-codex-agy`), generating
+  skill wrappers for any source-local skills and appending the `agy` target exclusions
+  after `# agy exclusions` in `.chezmoiignore`, with full `verify` and `rollback`.
+  `sync-write.py` accepts monotonically expanding subset profiles across `HEAD`, working
+  tree and history so the converted source can be published through an ordinary push plan
+  and received by machines that set `repository_profile` to the expanded profile while
+  keeping a narrower `profile` (machines that omit `repository_profile` see
+  `BLOCKED_OUT_OF_SCOPE_HISTORY`). This expands normal `push` history rules for product
+  expansion only, updating the earlier statement in `docs/history/migration-readiness.md`
+  (left untouched as a record). `docs/sync-v2.md` ("Enabling agy") and both READMEs
+  document the upgrade order and exclusions; agent-facing updates (`SKILL.md`,
+  `setup/AGENT-SETUP.md`) remain phase 3.
+
 ## 2026-10-12 — first native Windows bring-up on a real private source
 
 - **SSH identity files** (#47): the first `check` against a real SSH remote on native
