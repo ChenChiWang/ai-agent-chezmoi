@@ -922,6 +922,174 @@ sys.exit(10 if secret else 0)
                                          str(self.write_config(writer=['claude', 'codex'])), 'writer'],
                                         capture_output=True).stdout.strip(), b'claude,codex')
 
+    # ---- 第三個產品 agy（#50 第一階段）：角色、profile 子集檢查與完整 push/in 迴圈 ----
+
+    def populate_agy_fixture(self, root):
+        """在夾具 source 補上 agy 的 adapter 與包裝檔（不動公版範本）。"""
+        adapter = root / '.chezmoitemplates/ai/adapters/agy.md'
+        adapter.write_bytes(b'\n## Antigravity\n\nFixture adapter for agy.\n')
+        rules = root / 'dot_gemini/GEMINI.md.tmpl'
+        rules.parent.mkdir(parents=True, exist_ok=True)
+        rules.write_bytes(API.wrapper('dot_gemini/GEMINI.md.tmpl'))
+        skills = API.source_skills(root, 'claude-codex')
+        for skill in skills:
+            rel = 'dot_gemini/skills/%s/SKILL.md.tmpl' % skill
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(API.wrapper(rel))
+        return skills
+
+    def test_agy_writer_role_and_not_writer(self):
+        config = self.write_config(writer='claude')
+        self.assertIn('NOT_WRITER', self.raw(['push', '--config', config, '--agent', 'agy', '--approve', '0' * 64], expected=77))
+        self.assertIn('NOT_WRITER', self.raw(['in', '--config', config, '--agent', 'agy', '--approve', '0' * 64], expected=77))
+        self.raw(['status', '--config', config, '--agent', 'agy'])
+        self.raw(['check', '--config', config, '--agent', 'agy'])
+        self.raw(['plan', '--operation', 'in', '--config', config, '--agent', 'agy'])
+        # writer 接受單一 "agy" 或含 "agy" 的清單
+        self.incoming()
+        config = self.write_config(writer=['claude', 'agy'])
+        _, plan_id = self.auto_plan(config)
+        self.raw(['in', '--config', config, '--agent', 'agy', '--approve', plan_id])
+        self.incoming('\nAgy writer edit.\n')
+        config = self.write_config(writer='agy')
+        _, plan_id = self.auto_plan(config)
+        self.assertIn('NOT_WRITER', self.raw(['push', '--config', config, '--agent', 'claude', '--approve', plan_id], expected=77))
+        self.raw(['in', '--config', config, '--agent', 'agy', '--approve', plan_id])
+
+    def test_repository_profile_subset_and_agy_home_isolation(self):
+        # profile 的產品不是 repository_profile 的子集時，status 與 plan 都要拒絕
+        for profile, repo_profile in (('agy', 'claude-codex'), ('claude-agy', 'claude-codex'), ('codex-agy', 'claude-codex')):
+            self.assertIn('USAGE: invalid repository profile',
+                          self.raw(['status', '--source', self.src, '--destination', self.dst, '--scanner', self.scanner,
+                                    '--profile', profile, '--repository-profile', repo_profile], expected=64))
+            self.planfile.unlink(missing_ok=True)
+            out = self.call('plan', 65, ['--operation', 'in', '--profile', profile, '--repository-profile', repo_profile])
+            self.assertIn(b'INVALID_REPOSITORY_PROFILE', out)
+        # 補上 agy 檔案並部署，確認 agy-only profile 不會檢查 Claude/Codex 的環境變數與 AGENTS.override.md
+        self.populate_agy_fixture(self.src)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture add agy')
+        self.git(self.src, 'push', str(self.remote), 'main')
+        self.apply()
+        override = self.dst / '.codex/AGENTS.override.md'
+        override.write_text('codex override present\n', encoding='utf-8')
+        env = dict(self.env, CODEX_HOME=str(self.root / 'other-codex'), CLAUDE_CONFIG_DIR=str(self.root / 'other-claude'))
+        for cmd in (
+            [SH, str(ENGINE), 'status', '--source', str(self.src), '--destination', str(self.dst),
+             '--scanner', str(self.scanner), '--profile', 'agy', '--repository-profile', 'claude-codex-agy'],
+            [SH, str(ENGINE), 'plan', '--operation', 'in', '--source', str(self.src), '--destination', str(self.dst),
+             '--remote', str(self.remote), '--branch', 'main', '--plan', str(self.root / 'agy-plan.json'),
+             '--scanner', str(self.scanner), '--profile', 'agy', '--repository-profile', 'claude-codex-agy'],
+        ):
+            run = subprocess.run(cmd, env=env, cwd=self.root, capture_output=True, timeout=120, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        # claude-agy 檢查 CLAUDE_CONFIG_DIR 但不檢查 CODEX_HOME 與 AGENTS.override.md
+        run = subprocess.run([SH, str(ENGINE), 'status', '--source', str(self.src), '--destination', str(self.dst),
+                              '--scanner', str(self.scanner), '--profile', 'claude-agy', '--repository-profile', 'claude-codex-agy'],
+                             env=env, cwd=self.root, capture_output=True, timeout=120, text=True)
+        self.assertEqual(run.returncode, 65)
+        self.assertIn('UNSUPPORTED_HOME: custom CLAUDE_CONFIG_DIR', run.stdout)
+        env_no_claude = dict(self.env, CODEX_HOME=str(self.root / 'other-codex'))
+        run = subprocess.run([SH, str(ENGINE), 'status', '--source', str(self.src), '--destination', str(self.dst),
+                              '--scanner', str(self.scanner), '--profile', 'claude-agy', '--repository-profile', 'claude-codex-agy'],
+                             env=env_no_claude, cwd=self.root, capture_output=True, timeout=120, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_agy_full_loop_push_and_incoming_on_second_clone(self):
+        skills = self.populate_agy_fixture(self.src)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture add agy baseline')
+        self.git(self.src, 'push', str(self.remote), 'main')
+        self.apply()
+        # 準備第二份 clone 與對應的部署目錄，從同一份 baseline 起步
+        clone_src, clone_dst = self.root / 'clone-src', self.root / 'clone-dst'
+        clone_dst.mkdir()
+        self.git(self.root, 'clone', '-b', 'main', str(self.remote), str(clone_src))
+        clone_cfg = self.root / 'clone-chezmoi.toml'
+        clone_cfg.write_text('umask = 0o022\n', encoding='utf-8')
+        self.run_cmd(['chezmoi', '--config', clone_cfg, '--source', clone_src, '--destination', clone_dst,
+                      '--cache', self.root / 'clone-cache', '--persistent-state', self.root / 'clone-state.db',
+                      '--no-tty', 'apply', '--force'])
+        profile_args = ['--profile', 'claude-codex-agy']
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                              '--scanner', self.scanner, *profile_args]))
+        # 同時修改共用規則、agy adapter 與其中一個 skill，在第一台機器 status -> plan push -> push
+        self.edit('\nShared edit for three products.\n')
+        agy_adapter = self.src / '.chezmoitemplates/ai/adapters/agy.md'
+        agy_adapter.write_bytes(agy_adapter.read_bytes() + b'\nAdapter edit for agy.\n')
+        sample_skill = self.src / '.chezmoitemplates/ai/shared/skills/sample-alpha/SKILL.md'
+        sample_skill.write_bytes(sample_skill.read_bytes() + b'\nSkill edit for agy.\n')
+        drift_out = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                              '--scanner', self.scanner, *profile_args], expected=2)
+        self.assertIn('TARGET: .gemini/GEMINI.md changed', drift_out)
+        self.assertIn('TARGET: .gemini/skills/sample-alpha/SKILL.md changed', drift_out)
+        push_plan = self.root / 'agy-push-plan.json'
+        self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push', '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test', *profile_args])
+        push_id = hashlib.sha256(push_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'push', '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test', '--approve', push_id,
+                      *profile_args])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                              '--scanner', self.scanner, *profile_args]))
+        # 在第二份 clone 跑 plan --operation in -> in -> status (NO_CHANGES)，逐位元組比對 .gemini/ 輸出
+        in_plan = self.root / 'agy-in-plan.json'
+        self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in', '--source', clone_src, '--destination', clone_dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', in_plan, '--scanner', self.scanner,
+                      *profile_args])
+        in_id = hashlib.sha256(in_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'in', '--source', clone_src, '--destination', clone_dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', in_plan, '--scanner', self.scanner,
+                      '--approve', in_id, *profile_args])
+        self.assertIn('NO_CHANGES', self.raw(['status', '--source', clone_src, '--destination', clone_dst,
+                                              '--scanner', self.scanner, *profile_args]))
+        expected_gemini = (API.BANNER + API.decode_shared((self.src / REL).read_bytes()) + b'\n'
+                           + API.decode_shared(agy_adapter.read_bytes()))
+        self.assertEqual((self.dst / '.gemini/GEMINI.md').read_bytes(), expected_gemini)
+        self.assertEqual((clone_dst / '.gemini/GEMINI.md').read_bytes(), expected_gemini)
+        for skill in skills:
+            expected_skill = API.decode_shared(
+                (self.src / ('.chezmoitemplates/ai/shared/skills/%s/SKILL.md' % skill)).read_bytes())
+            self.assertEqual((self.dst / ('.gemini/skills/%s/SKILL.md' % skill)).read_bytes(), expected_skill)
+            self.assertEqual((clone_dst / ('.gemini/skills/%s/SKILL.md' % skill)).read_bytes(), expected_skill)
+        # adapters/agy.md 屬於共用純文字，第二台機器開 auto_in 可以不帶 --approve 自動套用
+        agy_adapter.write_bytes(agy_adapter.read_bytes() + b'\nAuto-in agy adapter edit.\n')
+        auto_push_plan = self.root / 'agy-auto-push.json'
+        self.run_cmd([SH, ENGINE, 'plan', '--operation', 'push', '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', auto_push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test', *profile_args])
+        self.run_cmd([SH, ENGINE, 'push', '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main', '--plan', auto_push_plan, '--scanner', self.scanner,
+                      '--author-name', 'Fixture', '--author-email', 'fixture@example.test',
+                      '--approve', hashlib.sha256(auto_push_plan.read_bytes()).hexdigest(), *profile_args])
+        clone_config = self.root / 'clone-sync.local.json'
+        clone_config.write_text(json.dumps(dict(
+            source=str(clone_src), destination=str(clone_dst), remote=str(self.remote), branch='main',
+            profile='claude-codex-agy', plan_dir=str(self.root / 'clone-plans'), scanner=str(self.scanner),
+            auto_in=True,
+        )), encoding='utf-8')
+        API.protect(clone_config)
+        auto_plan_file, _ = self.auto_plan(clone_config)
+        self.assertIn('AUTO_IN', self.raw(['in', '--config', clone_config, '--plan', auto_plan_file]))
+        self.assertEqual((clone_dst / '.gemini/GEMINI.md').read_bytes(), (self.dst / '.gemini/GEMINI.md').read_bytes())
+        # agy 孤兒包裝檔（沒有對應 skill）必須被拒絕
+        orphan = self.src / 'dot_gemini/skills/orphan-agy/SKILL.md.tmpl'
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(API.wrapper('dot_gemini/skills/orphan-agy/SKILL.md.tmpl'))
+        self.assertIn('INVALID_LAYOUT', self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                                  '--scanner', self.scanner, *profile_args], expected=65))
+        shutil.rmtree(orphan.parent)
+        # 缺少 agy 包裝檔的新 skill 也要被拒絕
+        self.add_skill(self.src, 'sample-agy-missing')
+        self.assertIn('BLOCKED_LAYOUT', self.raw(['plan', '--operation', 'push', '--source', self.src,
+                                                  '--destination', self.dst, '--remote', self.remote, '--branch', 'main',
+                                                  '--plan', self.root / 'missing-wrapper-plan.json',
+                                                  '--scanner', self.scanner, *profile_args], expected=65))
+        self.remove_skill(self.src, 'sample-agy-missing')
+
 
     # ---- skill 集合由 source 的目錄決定：新增、移除、碰撞與收編 ----
 

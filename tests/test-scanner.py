@@ -618,10 +618,307 @@ class PlatformTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
 
 
+class AgyProfileTests(unittest.TestCase):
+    """第三個產品 agy：mapping、load_config、layout 與掃描路徑（#50 第一階段）。"""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="agy-profile-test-", dir=str(API["temporary_root"]()))
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+
+    def test_profiles_and_products_of(self):
+        self.assertEqual(API["PROFILES"], (
+            "claude", "codex", "claude-codex", "agy", "claude-agy", "codex-agy", "claude-codex-agy",
+        ))
+        self.assertEqual(API["AGENTS"], ("claude", "codex", "agy"))
+        self.assertIn(".gemini", API["TARGET_REGIONS"])
+        expected = {
+            "claude": ("claude",),
+            "codex": ("codex",),
+            "claude-codex": ("claude", "codex"),
+            "agy": ("agy",),
+            "claude-agy": ("claude", "agy"),
+            "codex-agy": ("codex", "agy"),
+            "claude-codex-agy": ("claude", "codex", "agy"),
+        }
+        for profile, products in expected.items():
+            self.assertEqual(API["products_of"](profile), products)
+        for bad in ("", "gemini", "agy-claude", "codex-claude", "claude-codex-gemini"):
+            with self.assertRaises(ValueError):
+                API["products_of"](bad)
+
+    def test_mapping_old_and_new_profiles(self):
+        common_head = (
+            ".chezmoitemplates/ai/shared/instructions.md",
+            ".chezmoitemplates/ai/shared/skills/dotfiles-sync/SKILL.md",
+            ".chezmoitemplates/ai/shared/scripts/sync.sh",
+            ".chezmoitemplates/ai/shared/scripts/scan-secrets.py",
+            ".chezmoitemplates/ai/shared/scripts/sync-write.py",
+            ".chezmoitemplates/ai/shared/scripts/sync-migrate.py",
+            ".chezmoitemplates/ai/shared/scripts/gitleaks-rules.json",
+        )
+        script_wrappers = (
+            "dot_config/ai-agent/bin/executable_sync.sh.tmpl",
+            "dot_config/ai-agent/bin/executable_scan-secrets.py.tmpl",
+            "dot_config/ai-agent/bin/executable_sync-write.py.tmpl",
+            "dot_config/ai-agent/bin/executable_sync-migrate.py.tmpl",
+            "dot_config/ai-agent/bin/gitleaks-rules.json.tmpl",
+        )
+        claude_tail_src = (
+            "dot_claude/skills/dotfiles-sync/executable_sync.sh.tmpl",
+            "dot_claude/settings.json",
+        )
+        meta = (".chezmoiignore", ".gitignore", ".gitattributes")
+        bin_targets = (
+            ".config/ai-agent/bin/sync.sh",
+            ".config/ai-agent/bin/scan-secrets.py",
+            ".config/ai-agent/bin/sync-write.py",
+            ".config/ai-agent/bin/sync-migrate.py",
+            ".config/ai-agent/bin/gitleaks-rules.json",
+        )
+        claude_tail_dst = (
+            ".claude/skills/dotfiles-sync/sync.sh",
+            ".claude/settings.json",
+        )
+        legacy_src = (".chezmoitemplates/ai/shared/scripts/legacy-sync.sh",)
+
+        # 三個舊 profile 維持與先前逐項一致的順序與內容
+        self.assertEqual(API["mapping"]("claude"), (
+            common_head + legacy_src + (
+                ".chezmoitemplates/ai/adapters/claude.md",
+                "dot_claude/CLAUDE.md.tmpl",
+                "dot_claude/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + claude_tail_src + meta,
+            (".claude/CLAUDE.md", ".claude/skills/dotfiles-sync/SKILL.md") + bin_targets + claude_tail_dst,
+        ))
+        self.assertEqual(API["mapping"]("codex"), (
+            common_head + (
+                ".chezmoitemplates/ai/adapters/codex.md",
+                "dot_codex/AGENTS.md.tmpl",
+                "dot_agents/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + meta,
+            (".codex/AGENTS.md", ".agents/skills/dotfiles-sync/SKILL.md") + bin_targets,
+        ))
+        self.assertEqual(API["mapping"]("claude-codex"), (
+            common_head + legacy_src + (
+                ".chezmoitemplates/ai/adapters/claude.md",
+                ".chezmoitemplates/ai/adapters/codex.md",
+                "dot_claude/CLAUDE.md.tmpl",
+                "dot_claude/skills/dotfiles-sync/SKILL.md.tmpl",
+                "dot_codex/AGENTS.md.tmpl",
+                "dot_agents/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + claude_tail_src + meta,
+            (
+                ".claude/CLAUDE.md", ".claude/skills/dotfiles-sync/SKILL.md",
+                ".codex/AGENTS.md", ".agents/skills/dotfiles-sync/SKILL.md",
+            ) + bin_targets + claude_tail_dst,
+        ))
+
+        # 四個新 profile 的精確 source 與 target tuple
+        self.assertEqual(API["mapping"]("agy"), (
+            common_head + (
+                ".chezmoitemplates/ai/adapters/agy.md",
+                "dot_gemini/GEMINI.md.tmpl",
+                "dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + meta,
+            (".gemini/GEMINI.md", ".gemini/skills/dotfiles-sync/SKILL.md") + bin_targets,
+        ))
+        self.assertEqual(API["mapping"]("claude-agy"), (
+            common_head + legacy_src + (
+                ".chezmoitemplates/ai/adapters/claude.md",
+                ".chezmoitemplates/ai/adapters/agy.md",
+                "dot_claude/CLAUDE.md.tmpl",
+                "dot_claude/skills/dotfiles-sync/SKILL.md.tmpl",
+                "dot_gemini/GEMINI.md.tmpl",
+                "dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + claude_tail_src + meta,
+            (
+                ".claude/CLAUDE.md", ".claude/skills/dotfiles-sync/SKILL.md",
+                ".gemini/GEMINI.md", ".gemini/skills/dotfiles-sync/SKILL.md",
+            ) + bin_targets + claude_tail_dst,
+        ))
+        self.assertEqual(API["mapping"]("codex-agy"), (
+            common_head + (
+                ".chezmoitemplates/ai/adapters/codex.md",
+                ".chezmoitemplates/ai/adapters/agy.md",
+                "dot_codex/AGENTS.md.tmpl",
+                "dot_agents/skills/dotfiles-sync/SKILL.md.tmpl",
+                "dot_gemini/GEMINI.md.tmpl",
+                "dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + meta,
+            (
+                ".codex/AGENTS.md", ".agents/skills/dotfiles-sync/SKILL.md",
+                ".gemini/GEMINI.md", ".gemini/skills/dotfiles-sync/SKILL.md",
+            ) + bin_targets,
+        ))
+        self.assertEqual(API["mapping"]("claude-codex-agy"), (
+            common_head + legacy_src + (
+                ".chezmoitemplates/ai/adapters/claude.md",
+                ".chezmoitemplates/ai/adapters/codex.md",
+                ".chezmoitemplates/ai/adapters/agy.md",
+                "dot_claude/CLAUDE.md.tmpl",
+                "dot_claude/skills/dotfiles-sync/SKILL.md.tmpl",
+                "dot_codex/AGENTS.md.tmpl",
+                "dot_agents/skills/dotfiles-sync/SKILL.md.tmpl",
+                "dot_gemini/GEMINI.md.tmpl",
+                "dot_gemini/skills/dotfiles-sync/SKILL.md.tmpl",
+            ) + script_wrappers + claude_tail_src + meta,
+            (
+                ".claude/CLAUDE.md", ".claude/skills/dotfiles-sync/SKILL.md",
+                ".codex/AGENTS.md", ".agents/skills/dotfiles-sync/SKILL.md",
+                ".gemini/GEMINI.md", ".gemini/skills/dotfiles-sync/SKILL.md",
+            ) + bin_targets + claude_tail_dst,
+        ))
+
+        # wrapper 與 admitted 涵蓋 agy 的所有路徑
+        self.assertEqual(
+            API["wrapper"]("dot_gemini/GEMINI.md.tmpl"),
+            API["BANNER"]
+            + b'{{ template "ai/shared/instructions.md" . }}\n'
+            + b'{{ template "ai/adapters/agy.md" . -}}\n',
+        )
+        self.assertEqual(
+            API["wrapper"]("dot_gemini/skills/sample-notes/SKILL.md.tmpl"),
+            b'{{ template "ai/shared/skills/sample-notes/SKILL.md" . -}}\n',
+        )
+        for loc in (
+            "source/.chezmoitemplates/ai/adapters/agy.md",
+            "source/dot_gemini/GEMINI.md.tmpl",
+            "source/dot_gemini/skills/sample-notes/SKILL.md.tmpl",
+            "index/.chezmoitemplates/ai/adapters/agy.md",
+            "head/dot_gemini/GEMINI.md.tmpl",
+            "target/.gemini/GEMINI.md",
+            "render/.gemini/GEMINI.md",
+            "target/.gemini/skills/sample-notes/SKILL.md",
+            "render/.gemini/skills/sample-notes/SKILL.md",
+        ):
+            self.assertTrue(API["admitted"](loc), loc)
+        for bad in (
+            "source/dot_gemini/extra.md",
+            "target/.gemini/settings.json",
+            "render/.gemini/skills/Bad_Name/SKILL.md",
+        ):
+            self.assertFalse(API["admitted"](bad), bad)
+
+    def test_load_config_writer_agy(self):
+        cfg = self.root / "sync.local.json"
+        def write(doc):
+            cfg.write_text(json.dumps(doc), encoding="utf-8")
+            API["protect"](cfg)
+            return cfg
+        self.assertEqual(API["load_config"](write({"writer": "agy"}))["writer"], "agy")
+        self.assertEqual(API["load_config"](write({"writer": ["claude", "agy"]}))["writer"], ["claude", "agy"])
+        self.assertEqual(
+            API["load_config"](write({"writer": ["claude", "codex", "agy"], "profile": "claude-codex-agy"}))["profile"],
+            "claude-codex-agy",
+        )
+        for bad in ("gemini", ["agy", "gemini"], ["agy", "agy"], []):
+            with self.assertRaises(ValueError):
+                API["load_config"](write({"writer": bad}))
+
+    def test_agy_wrapper_without_skill_and_scanner_paths(self):
+        orphan = "dot_gemini/skills/orphan-agy/SKILL.md.tmpl"
+        for profile in ("agy", "claude-agy", "codex-agy", "claude-codex-agy"):
+            with self.assertRaises(ValueError):
+                API["skills_in"]([orphan], profile)
+        # 未涵蓋 agy 的 profile 不檢查 dot_gemini
+        self.assertEqual(API["skills_in"]([orphan], "claude-codex"), ("dotfiles-sync",))
+        src, dst = self.root / "src", self.root / "dst"
+        (src / ".git").mkdir(parents=True)
+        dst.mkdir()
+        (src / ".chezmoitemplates/ai/shared/skills/dotfiles-sync").mkdir(parents=True)
+        (src / ".chezmoitemplates/ai/shared/skills/dotfiles-sync/SKILL.md").write_text("---\n", encoding="utf-8")
+        (src / orphan).parent.mkdir(parents=True)
+        (src / orphan).write_bytes(API["wrapper"](orphan))
+        with self.assertRaises(ValueError):
+            API["validate_layout"](src, dst, "agy")
+        with self.assertRaises(ValueError):
+            API["validate_layout"](src, dst, "claude-codex-agy")
+        # 真的 Gitleaks 掃描 agy 的 source 與 target 路徑
+        snap = self.root / "snap"
+        for location in ("source/.chezmoitemplates/ai/adapters/agy.md", "target/.gemini/GEMINI.md"):
+            if snap.exists():
+                shutil.rmtree(snap)
+            p = snap / location
+            p.parent.mkdir(parents=True)
+            p.write_text('api_key = "' + synthetic() + '"\n', encoding="utf-8")
+            report = self.root / ("report-" + location.split("/")[0] + ".json")
+            env = dict(API["child_environment"](self.root / "home", os.environ["PATH"]), TMPDIR=str(self.root))
+            (self.root / "home").mkdir(exist_ok=True)
+            run = subprocess.run([sys.executable, str(ADAPTER), str(snap), str(report)],
+                                 cwd=self.root, env=env, capture_output=True)
+            self.assertEqual(run.returncode, 10)
+            data = json.loads(report.read_text(encoding="utf-8"))
+            self.assertTrue(any(f["file"] == location for f in data["findings"]))
+
+    def test_listed_skill_sources_and_redirected_inactive_dir(self):
+        legacy_three = (
+            (".chezmoitemplates/ai/shared/skills/", "/SKILL.md"),
+            ("dot_claude/skills/", "/SKILL.md.tmpl"),
+            ("dot_agents/skills/", "/SKILL.md.tmpl"),
+        )
+        with_agy = legacy_three + (("dot_gemini/skills/", "/SKILL.md.tmpl"),)
+        for profile in ("claude", "codex", "claude-codex"):
+            self.assertEqual(API["listed_skill_sources"](profile), legacy_three)
+        for profile in ("agy", "claude-agy", "codex-agy", "claude-codex-agy"):
+            self.assertEqual(API["listed_skill_sources"](profile), with_agy)
+        with self.assertRaises(ValueError):
+            API["listed_skill_sources"]("invalid")
+
+        src = self.root / "listed-src"
+        (src / ".chezmoitemplates/ai/shared/skills/dotfiles-sync").mkdir(parents=True)
+        (src / ".chezmoitemplates/ai/shared/skills/dotfiles-sync/SKILL.md").write_text("---\n", encoding="utf-8")
+        aside = self.root / "aside-skills"
+        (aside / "dotfiles-sync").mkdir(parents=True)
+        (aside / "dotfiles-sync/SKILL.md.tmpl").write_bytes(API["wrapper"]("dot_agents/skills/dotfiles-sync/SKILL.md.tmpl"))
+
+        def make_redirect(link, target):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if WINDOWS:
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True)
+            else:
+                link.symlink_to(target, target_is_directory=True)
+
+        def remove_redirect(link):
+            if WINDOWS:
+                os.rmdir(link)
+            else:
+                link.unlink()
+
+        # profile claude 仍巡查 dot_agents/skills/：目錄本身被重導向時 source_skills 必須拒絕
+        agents_skills = src / "dot_agents/skills"
+        make_redirect(agents_skills, aside)
+        try:
+            with self.assertRaises(ValueError):
+                API["source_skills"](src, "claude")
+        finally:
+            remove_redirect(agents_skills)
+
+        # 未重導向的 dot_agents/skills/ 裡的包裝檔，在 profile claude 下由 skills_in 依 profile 過濾而不受影響
+        orphan = src / "dot_agents/skills/orphan-codex/SKILL.md.tmpl"
+        orphan.parent.mkdir(parents=True)
+        orphan.write_bytes(API["wrapper"]("dot_agents/skills/orphan-codex/SKILL.md.tmpl"))
+        self.assertEqual(API["source_skills"](src, "claude"), ("dotfiles-sync",))
+        shutil.rmtree(orphan.parent)
+
+        # dot_gemini/skills/ 只在含 agy 的 profile 才巡查
+        gemini_skills = src / "dot_gemini/skills"
+        make_redirect(gemini_skills, aside)
+        try:
+            self.assertEqual(API["source_skills"](src, "claude-codex"), ("dotfiles-sync",))
+            with self.assertRaises(ValueError):
+                API["source_skills"](src, "agy")
+            with self.assertRaises(ValueError):
+                API["source_skills"](src, "claude-codex-agy")
+        finally:
+            remove_redirect(gemini_skills)
+
+
 if __name__ == "__main__":
     if not REAL_GITLEAKS:
         sys.exit("MISSING_DEPENDENCY: put Gitleaks 8.30.1 on PATH; real tests are not skipped")
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(ScannerTests)
     suite.addTest(EngineTests("test_engine_real_scanner"))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(PlatformTests))
+    suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(AgyProfileTests))
     sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
