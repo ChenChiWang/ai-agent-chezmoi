@@ -88,8 +88,9 @@ duplicate keys, mismatched statuses or partial reports are accepted.
 | missing | 69 | 69 (`MISSING_DEPENDENCY`) |
 | error | 70 | 70 (`SCANNER_ERROR`) |
 
-The engine runs its bundled validator (`--display-report`) independently of an
-optional custom adapter. It validates the **entire** document before emitting any
+The engine validates the report itself (`validate_report`, in process since `status`
+moved into Python), independently of an optional custom adapter; `--display-report`
+is the same validator as a command. It validates the **entire** document before emitting any
 finding; a valid first finding cannot precede an invalid later finding in output.
 Only validated `FINDING: snapshot/path:line rule=id` lines appear before a block.
 An invalid/missing report always maps to exit 70. Normal SOURCE/TARGET output is

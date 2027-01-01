@@ -44,6 +44,34 @@ are unchanged.
 - **Corrupt check cache**: a `last-check.json` that is not JSON made every `check` fail
   with `IO_ERROR` until `--force` was given; it is now treated as no cache and replaced.
 
+## 2027-01-01 — boundaries, the check cache and three write paths
+
+Tracking issues #55 and #56, from the same review as #59 and #61.
+
+- **Windows ACLs** (#55): `parse_sddl` read a NULL DACL (`D:NO_ACCESS_CONTROL`, full
+  access for everyone) as an empty list of entries, so such a file counted as private.
+  The `O:` and `D:` sections are now anchored and only the flags `P`, `AR` and `AI` are
+  accepted; anything else is refused.
+- **Check cache** (#55): `last-check.json` also records the branch and a digest of the
+  remote, and `CHECKED_TODAY` is returned only while the local `HEAD`, the branch and
+  the remote still match. After an `in`, a `push` or a local commit the next `check`
+  asks the remote again.
+- **`plan_dir` boundary** (#55): `check`, `plan` and `doctor` refuse a `plan_dir` that
+  is a symlink or lies inside the source or a deployment region, before creating or
+  reading anything there. A `plan_dir` that is itself a symlink used to be followed.
+- **Unrelated histories** (#55): `check` reports `DIVERGED` and `plan` reports
+  `BLOCKED_NON_FAST_FORWARD` instead of `GIT_ERROR`.
+- **`doctor`** (#55): reads `settings.json` as UTF-8 and warns about a migration
+  journal or an archived coordination marker in the source.
+- **Concurrent edit during backup** (#56): a transaction compares each backup with the
+  approved snapshot and stops with `BLOCKED_STALE_PLAN` on a difference; rollback
+  restores only the files it had started to write.
+- **Committed skill removal** (#56): when outgoing commits removed a skill by hand, the
+  push plan lists the deployed files of that skill and removes them, provided they still
+  equal what the published revision rendered.
+- **Replacement at the skill limit** (#56): with 64 skills, replacing one no longer
+  fails on the union of the two sets.
+
 ## 2027-01-01 — `agy` on a real machine, and the agent text
 
 Tracking issue #50 (phases 3 and 4).
@@ -296,5 +324,8 @@ Driven by bringing a Windows 11 machine online (tracking issue #1, closed).
 - `tests/session-acceptance.sh` has not been re-run since the permission rules were
   narrowed (#13).
 - Linux has no real-machine bring-up outside WSL yet.
-- Full native Windows sync (recording and publishing without WSL) is planned in #15,
-  with the pitfalls found so far and a phased plan.
+- Native Windows: full sync through Git Bash exists and is experimental (entries of
+  2026-10-09 and 2026-10-12). The native engine CI job is still allowed to fail;
+  promotion is tracked in #15.
+- `agy`: not verified as `writer`, and its sandbox is known only on native Windows
+  ([sync-v2](sync-v2.md#enabling-agy)).
