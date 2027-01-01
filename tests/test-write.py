@@ -1402,8 +1402,10 @@ sys.exit(10 if secret else 0)
         self.assertIn('NO_CHANGES', out)
         self.assertEqual(before, self.state())
         cfg = self.write_config(profile='claude-codex', repository_profile='claude-codex-agy')
+        before_doc = self.state()
         doc_ok = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=self.env, cwd=self.root,
                                 capture_output=True, timeout=120, text=True)
+        self.assertEqual(before_doc, self.state())
         self.assertIn('OK   source:', doc_ok.stdout)
         self.assertIn('OK   targets:', doc_ok.stdout)
         self.assertNotIn('FAIL source:', doc_ok.stdout)
@@ -1417,8 +1419,10 @@ sys.exit(10 if secret else 0)
                                 '--scanner', self.scanner], expected=65)
         self.assertIn('INVALID_SOURCE: missing or unreadable: dot_gemini/GEMINI.md.tmpl', out_partial)
         self.assertEqual(before_partial, self.state())
+        before_doc_partial = self.state()
         doc_partial = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=self.env, cwd=self.root,
                                      capture_output=True, timeout=120, text=True)
+        self.assertEqual(before_doc_partial, self.state())
         self.assertEqual(doc_partial.returncode, 1)
         self.assertIn('FAIL source:', doc_partial.stdout)
         adapter.unlink()
@@ -1470,6 +1474,114 @@ sys.exit(10 if secret else 0)
                                   '--scanner', self.scanner, *profile_args], expected=65)
         self.assertIn('INVALID_SOURCE: missing or unreadable: .chezmoitemplates/ai/adapters/agy.md', out_staged_rm)
         self.assertEqual(before_staged_rm, self.state())
+
+    def test_status_refuses_index_only_product_wrapper(self):
+        # 缺陷 1：HEAD 與工作目錄是完整的 Claude source，但 index 額外存有一個新 skill 與它的 agy 包裝檔
+        # （兩者皆不在工作目錄）；status 必須保留 agy 並拒絕，不得略過 agy 而回報 NO_CHANGES
+        c_src, c_dst, c_remote = self.make_claude_only_repo('status-index-only-agy')
+        shared = c_src / '.chezmoitemplates/ai/shared/skills/sample-new/SKILL.md'
+        wrapper = c_src / 'dot_gemini/skills/sample-new/SKILL.md.tmpl'
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b'---\nname: sample-new\ndescription: Fixture skill.\n---\n\nBody.\n')
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_bytes(API.wrapper('dot_gemini/skills/sample-new/SKILL.md.tmpl'))
+        self.git(c_src, 'add', '.chezmoitemplates/ai/shared/skills/sample-new/SKILL.md',
+                 'dot_gemini/skills/sample-new/SKILL.md.tmpl')
+        shutil.rmtree(shared.parent)
+        shutil.rmtree(c_src / 'dot_gemini')
+        before = self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote))
+        out = self.raw(['status', '--source', c_src, '--destination', c_dst,
+                        '--profile', 'claude', '--repository-profile', 'claude-agy',
+                        '--scanner', self.scanner], expected=65)
+        self.assertIn('INVALID_SOURCE: missing or unreadable: .chezmoitemplates/ai/adapters/agy.md', out)
+        self.assertEqual(before, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+
+    def test_doctor_git_env_cannot_redirect_source_profile_check(self):
+        # 缺陷 2：HEAD 有 agy、工作目錄與 index 已移除全部 agy 檔案；呼叫端設 GIT_DIR 指向另一個
+        # Claude-only repo 時，doctor 不可被導向而略過 agy 並印出 OK source
+        decoy_src, _, _ = self.make_claude_only_repo('doctor-git-dir-decoy')
+        self.populate_agy_fixture(self.src)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture add agy')
+        self.git(self.src, 'push', str(self.remote), 'main')
+        self.apply()
+        self.remove_agy_sources(self.src)
+        self.git(self.src, 'add', '-A')
+        cfg = self.write_config(profile='claude-codex', repository_profile='claude-codex-agy')
+        before = self.state()
+        before_decoy = self.snapshot_roots(('decoy', decoy_src))
+        env = dict(self.env, GIT_DIR=str(decoy_src / '.git'))
+        doc = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=env, cwd=self.root,
+                             capture_output=True, timeout=120, text=True)
+        self.assertEqual(before, self.state())
+        self.assertEqual(before_decoy, self.snapshot_roots(('decoy', decoy_src)))
+        self.assertEqual(doc.returncode, 1)
+        self.assertIn('FAIL source:', doc.stdout)
+        self.assertNotIn('OK   source:', doc.stdout)
+
+    def test_doctor_and_status_agree_on_head_only_product_wrapper(self):
+        # 缺陷 3：HEAD 含有 sample-old 與其 agy 包裝檔（無其他 agy 檔案），工作目錄與 index 皆已移除；
+        # doctor 與 status 都必須保留 agy 且不得回報成功
+        c_src, c_dst, c_remote = self.make_claude_only_repo('head-only-agy-wrapper')
+        shared = c_src / '.chezmoitemplates/ai/shared/skills/sample-old/SKILL.md'
+        c_wrap = c_src / 'dot_claude/skills/sample-old/SKILL.md.tmpl'
+        g_wrap = c_src / 'dot_gemini/skills/sample-old/SKILL.md.tmpl'
+        shared.parent.mkdir(parents=True)
+        shared.write_bytes(b'---\nname: sample-old\ndescription: Fixture skill.\n---\n\nOld.\n')
+        c_wrap.parent.mkdir(parents=True)
+        c_wrap.write_bytes(API.wrapper('dot_claude/skills/sample-old/SKILL.md.tmpl'))
+        g_wrap.parent.mkdir(parents=True)
+        g_wrap.write_bytes(API.wrapper('dot_gemini/skills/sample-old/SKILL.md.tmpl'))
+        self.git(c_src, 'add', '-A')
+        self.git(c_src, 'commit', '-qm', 'fixture head-only agy wrapper')
+        shutil.rmtree(shared.parent)
+        shutil.rmtree(c_wrap.parent)
+        shutil.rmtree(c_src / 'dot_gemini')
+        self.git(c_src, 'add', '-A')
+        cfg = self.root / 'head-only-agy-config.json'
+        cfg.write_text(json.dumps(dict(
+            source=str(c_src), destination=str(c_dst), remote=str(c_remote), branch='main',
+            profile='claude', repository_profile='claude-agy',
+            plan_dir=str(self.root / 'head-only-plans'), scanner=str(self.scanner),
+        )), encoding='utf-8')
+        API.protect(cfg)
+        before = self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote))
+        out = self.raw(['status', '--source', c_src, '--destination', c_dst,
+                        '--profile', 'claude', '--repository-profile', 'claude-agy',
+                        '--scanner', self.scanner], expected=65)
+        self.assertIn('INVALID_SOURCE: missing or unreadable: .chezmoitemplates/ai/adapters/agy.md', out)
+        self.assertEqual(before, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+        doc = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=self.env, cwd=self.root,
+                             capture_output=True, timeout=120, text=True)
+        self.assertEqual(before, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+        self.assertEqual(doc.returncode, 1)
+        self.assertIn('FAIL source:', doc.stdout)
+        self.assertNotIn('OK   source:', doc.stdout)
+
+    def test_status_64_skills_replaced_locally_does_not_hit_limit(self):
+        # 缺陷 4：HEAD 有 64 個 skill（上限），工作目錄移除其中一個並新增另一個（各自 64 個、聯集 65 個）；
+        # status 不得因聯集超過 64 而以 IO_ERROR（exit 70）結束，應如常回報移除與新增的 skill（DRIFT，exit 2）
+        existing = len(API.source_skills(self.src, 'claude-codex'))
+        for index in range(1, API.SKILL_LIMIT - existing + 1):
+            self.add_skill(self.src, 'sample-%02d' % index)
+        self.assertEqual(len(API.source_skills(self.src, 'claude-codex')), API.SKILL_LIMIT)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture 64 skills')
+        self.apply()
+        removed = 'sample-%02d' % (API.SKILL_LIMIT - existing)
+        added = 'sample-%02d' % (API.SKILL_LIMIT - existing + 1)
+        self.remove_skill(self.src, removed)
+        self.add_skill(self.src, added)
+        before = self.state()
+        out = self.skill_status(expected=2)
+        self.assertEqual(before, self.state())
+        self.assertIn('SOURCE: .chezmoitemplates/ai/shared/skills/%s/SKILL.md staged=clean working=removed' % removed, out)
+        self.assertIn('TARGET: .claude/skills/%s/SKILL.md orphan' % removed, out)
+        self.assertIn('TARGET: .agents/skills/%s/SKILL.md orphan' % removed, out)
+        self.assertIn('SOURCE: .chezmoitemplates/ai/shared/skills/%s/SKILL.md staged=clean working=changed' % added, out)
+        self.assertIn('TARGET: .claude/skills/%s/SKILL.md missing' % added, out)
+        self.assertIn('TARGET: .agents/skills/%s/SKILL.md missing' % added, out)
+        self.assertIn('DRIFT: generated files differ; no changes applied', out)
 
 
     # ---- skill 集合由 source 的目錄決定：新增、移除、碰撞與收編 ----
