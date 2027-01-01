@@ -44,7 +44,7 @@ chezmoi apply
 
 ## 3. 參數檔與部署後自檢
 
-寫 `~/.config/ai-agent/sync.local.json`（權限 600，欄位見 README「設定注意事項」），建
+寫 `~/.config/ai-agent/sync.local.json`（權限 600，欄位見 README「參數檔」一節），建
 `~/.local/state/ai-agent/plans`（700）。然後：
 
 ```sh

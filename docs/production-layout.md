@@ -17,7 +17,7 @@ initialization. This replaces the blanket overlap rejection with these rules:
 | Source at `destination/.local/share/chezmoi` | Supported |
 | Other source below destination, outside reserved deployment regions | Supported |
 | Equal roots, or destination inside source | Rejected |
-| Source intersects `.claude`, `.codex`, `.agents`, or `.config/ai-agent` under destination | Rejected, even for the Claude-only profile |
+| Source intersects `.claude`, `.codex`, `.agents`, `.gemini` or `.config/ai-agent` under destination | Rejected, even for the Claude-only profile |
 | Either root contains the fixed `/tmp` scratch allocation area | Rejected |
 | Managed file or its parent is a symlink, including dangling links | Rejected |
 | Managed payload is a hard link, special file, or directory | Rejected |
