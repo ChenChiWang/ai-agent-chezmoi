@@ -27,15 +27,17 @@ belongs in that user's private source, never here.
 - CI: `.github/workflows/tests.yml` runs on every pull request and every push to `main`.
   It runs the test suite on `ubuntu-24.04`, `macos-15` and WSL2 Ubuntu 24.04 (umask
   `002`), the follower test on native Windows, and the native engine end-to-end test,
-  which is allowed to fail while native Windows is experimental. About 25 minutes.
+  which is allowed to fail while native Windows is experimental. About 20 minutes.
 - Merge method: rebase. Delete the branch afterwards.
 - Every time, the maintainer has to agree explicitly to: a merge, a force push to a
   shared branch, a change of repository settings, a new or changed CI workflow.
 
-Two things about CI that are easy to misread:
+Three things about CI that are easy to misread:
 
-- A newer push to the same branch cancels the run in progress. A cancelled job on `main`
-  after two merges in a row is not a failure; the newest run is the one that counts.
+- A newer push to a pull request cancels its run in progress. Runs on `main` are never
+  cancelled by a later push, so every merged commit gets its own result.
+- A `macos-15` job that shows as cancelled without a newer push was not picked up by a
+  hosted runner (its annotation says so). Rerun the failed jobs; it is not a test failure.
 - When `main` fails and the pull request was green, suspect timing before the change.
 
 ## Tests
@@ -45,8 +47,8 @@ sh .github/ci/run-tests.sh
 ```
 
 It needs Git 2.45 or newer, chezmoi, Python 3.9 or newer and Gitleaks 8.30.1 on `PATH`
-(`setup/install-gitleaks.sh`). It takes about ten minutes on macOS, and the groups can
-run side by side. `tests/session-acceptance.sh` calls real models and is billed: run it
+(`setup/install-gitleaks.sh`). It runs the groups side by side and takes about ten
+minutes on macOS. `tests/session-acceptance.sh` calls real models and is billed: run it
 only when the maintainer asks.
 
 - `tests/test-layout.py` runs the tests of `test-write.py` and `test-migration.py` again
