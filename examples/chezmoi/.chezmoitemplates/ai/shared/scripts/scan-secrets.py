@@ -834,16 +834,6 @@ def scan(snapshot):
 def main():
     os.umask(0o077)
     utf8_console()
-    if len(sys.argv) == 4 and sys.argv[1] == '--config':
-        # 供 shell 入口讀取單一欄位；無此欄位輸出空字串，無效檔案回傳 78。
-        try:
-            doc = load_config(sys.argv[2])
-        except (ValueError, OSError, ScanError):
-            return 78
-        value = doc.get(sys.argv[3])
-        if value is not None:
-            print('true' if value is True else 'false' if value is False else ','.join(value) if type(value) is list else value)
-        return 0
     if len(sys.argv) == 3 and sys.argv[1] == '--make-private':
         # 上線用：把參數檔或 plan_dir 設成只有自己能存取（#15 W5）；路徑要存在、絕對、不是重導向
         target = Path(sys.argv[2])
