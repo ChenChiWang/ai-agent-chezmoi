@@ -3,6 +3,31 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-01 — five engine edge cases from a review
+
+Tracking issue #59. Found by reading `main` at `21da077`; each has a test that fails
+there. With the template's content, console output, plan documents and `status` output
+are unchanged.
+
+- **Conversion and archived coordination metadata**: `sync-migrate.py` took the source
+  lock and ran with an `ai-agent-cohort*` or `ai-agent-launch-readers` entry present,
+  although [sync-v2](sync-v2.md#archived-coordination-metadata) says every command
+  refuses. `plan`, `apply`, `verify` and `rollback` now refuse with
+  `BLOCKED_UNSUPPORTED_COORDINATION` before the lock, through the same function as the
+  other commands.
+- **Plan lookup**: `--approve PLAN_ID` read the first 1000 files of `plan_dir` in name
+  order. Plans are never removed and `sync-plan-in-*` sorts before `sync-plan-push-*`,
+  so a new plan could become `PLAN_NOT_FOUND` right after it was written. The lookup now
+  reads the plans of the requested operation, newest first, and skips an entry it cannot
+  read. Plans are still not removed.
+- **`doctor` and the SSH port**: for `ssh://git@host:2222/...` the `known_hosts` lookup
+  and the probe used the default port. They now use `[host]:port` and `-p`; a remote
+  without a port, or with port 22, runs the same commands as before.
+- **Unparseable plan**: a plan file that is not JSON returned `IO_ERROR` (exit 70); it
+  now returns `INVALID_PLAN` (exit 65) as the contract says.
+- **Corrupt check cache**: a `last-check.json` that is not JSON made every `check` fail
+  with `IO_ERROR` until `--force` was given; it is now treated as no cache and replaced.
+
 ## 2027-01-01 — `agy` on a real machine, and the agent text
 
 Tracking issue #50 (phases 3 and 4).
