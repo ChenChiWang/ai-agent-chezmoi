@@ -1001,6 +1001,14 @@ class Parser(argparse.ArgumentParser):
         raise Block(64, 'USAGE: explicit source, destination, remote, branch and plan required')
 
 
+def refuse_coordination(source):
+    """封存的 bootstrap／cohort 協定留下的標記一律拒絕並原樣保留；在取 lock 或任何寫入之前呼叫。
+    sync-migrate.py 的轉換也經過這裡。"""
+    for name in COORDINATION_MARKERS:
+        marker = Path(source).resolve() / '.git' / name
+        need(not marker.exists() and not api.is_redirected(marker), 'BLOCKED_UNSUPPORTED_COORDINATION', 73)
+
+
 def external(path, source, destination):
     """Outside the source checkout and outside every deployment namespace."""
     return (not api.overlaps(path, source) and path != destination
@@ -1087,10 +1095,16 @@ def resolve_plan(a, values):
         a.plan = str(plan_dir / ('sync-plan-%s-%s-%s.json' % (a.operation, stamp, secrets.token_hex(4))))
         return
     need(plan_dir.is_dir(), 'PLAN_NOT_FOUND', 66)
-    for candidate in sorted(plan_dir.glob('sync-plan-*.json'))[:1000]:
+    # plan 不會自動清除，所以從最新的找起，而且只看這個操作的 plan：檔名帶 UTC 時間，核准一小時就過期，
+    # 要找的檔案一定在最前面。上限只用來限制 ID 不存在時的讀取量。
+    for candidate in sorted(plan_dir.glob('sync-plan-%s-*.json' % a.command), reverse=True)[:1000]:
         if api.is_redirected(candidate):
             continue
-        value = read(candidate, missing=True)
+        try:
+            value = read(candidate, missing=True)
+        except Block:
+            # 讀不了的檔案不可能是被核准的那一份；不讓它擋住其他 plan
+            continue
         if value and digest(value[0]) == a.approve:
             a.plan = str(candidate)
             return
@@ -1688,14 +1702,24 @@ def doctor(args):
         else:
             scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
             u = urlsplit('ssh://%s@%s/%s' % scp.groups() if scp and '://' not in value else value)
+            try:
+                port = u.port
+            except ValueError:
+                port = -1
             if u.scheme != 'ssh' or not u.hostname:
                 report('WARN', 'remote', value + ' is not an ssh remote; ssh checks skipped')
+            elif port == -1:
+                report('FAIL', 'remote', value + ' has an invalid port', 'correct the remote in the parameter file')
             else:
                 known = Path(os.path.expanduser('~/.ssh/known_hosts'))
-                rc, _, _ = run(['ssh-keygen', '-F', u.hostname, '-f', str(known)])
-                report('OK' if rc == 0 else 'FAIL', 'known_hosts', u.hostname + (' present' if rc == 0 else ' missing'), '' if rc == 0 else 'verify the published host fingerprints, then ssh-keyscan %s >> ~/.ssh/known_hosts' % u.hostname)
+                # 非預設 port 的主機在 known_hosts 裡記成 [host]:port，探測也要連同一個 port；沒有 port 或 port 22 時指令與輸出不變
+                custom = port not in (None, 22)
+                entry = '[%s]:%d' % (u.hostname, port) if custom else u.hostname
+                reach = ['-p', str(port)] if custom else []
+                rc, _, _ = run(['ssh-keygen', '-F', entry, '-f', str(known)])
+                report('OK' if rc == 0 else 'FAIL', 'known_hosts', entry + (' present' if rc == 0 else ' missing'), '' if rc == 0 else 'verify the published host fingerprints, then ssh-keyscan %s >> ~/.ssh/known_hosts' % ' '.join(reach + [u.hostname]))
                 rc, out, err = run(['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes',
-                                    '-o', 'UpdateHostKeys=no', '-o', 'UserKnownHostsFile=' + str(known), '-T', '%s@%s' % (u.username or 'git', u.hostname)], timeout=20)
+                                    '-o', 'UpdateHostKeys=no', '-o', 'UserKnownHostsFile=' + str(known), *reach, '-T', '%s@%s' % (u.username or 'git', u.hostname)], timeout=20)
                 text = (out + err)
                 if 'successfully authenticated' in text:
                     report('OK', 'ssh_auth', u.hostname + ' accepts the key')
@@ -1721,7 +1745,11 @@ def check(args):
     if state_file is not None and not args.force and state_file.parent.is_dir():
         previous = read(state_file, missing=True)
         if previous is not None:
-            record = json.loads(previous[0])
+            try:
+                record = json.loads(previous[0])
+            except ValueError:
+                # 損壞的快取等同沒有快取：照常探測，結果會覆寫它
+                record = None
             if type(record) is dict and type(record.get('checked')) is int and type(record.get('result')) is str:
                 same_day = time.strftime('%Y-%m-%d', time.localtime(record['checked'])) == time.strftime('%Y-%m-%d')
                 # 本地 HEAD、分支或遠端改變時，舊快取已不再代表目前狀態，不能繼續當今日結果回報。
@@ -1807,10 +1835,7 @@ def main():
     if args.command == 'doctor':
         return doctor(args)
     layout(args)  # Reject unsafe paths before even creating a source lock.
-    # 封存的 bootstrap／cohort 協定留下的標記一律拒絕並原樣保留；不進入 lock 或任何寫入。
-    for name in COORDINATION_MARKERS:
-        marker = Path(args.source).resolve() / '.git' / name
-        need(not marker.exists() and not api.is_redirected(marker), 'BLOCKED_UNSUPPORTED_COORDINATION', 73)
+    refuse_coordination(args.source)
     if args.command == 'check':
         return check(args)
     plan_path = Path(args.plan)
@@ -1828,7 +1853,10 @@ def main():
         if args.auto:
             args.approve = digest(approved)
         need(digest(approved) == args.approve, 'BLOCKED_STALE_PLAN', 68)
-        document = json.loads(approved)
+        try:
+            document = json.loads(approved)
+        except ValueError:
+            raise Block(65, 'INVALID_PLAN') from None
         need(type(document) is dict and type(document.get('plan')) is dict, 'INVALID_PLAN')
         # 未明確給定的訊息與作者身分取自已核准的 plan，避免同一 plan 因預設訊息不同而被判過期。
         recorded = document['plan']

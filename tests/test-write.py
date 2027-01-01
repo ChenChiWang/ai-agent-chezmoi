@@ -981,6 +981,92 @@ sys.exit(10 if secret else 0)
             if cohort_marker.exists():
                 cohort_marker.unlink()
 
+    def test_plan_lookup_finds_a_new_plan_among_many_old_ones(self):
+        # plan 從不清除：累積的舊檔（in 的檔名排在 push 之前）不能讓剛建立的 plan 找不到（#59）
+        config = self.write_config()
+        plans = self.root / 'plans'
+        plans.mkdir()
+        for index in range(1000):
+            (plans / ('sync-plan-in-20000101T000000Z-%08x.json' % index)).write_bytes(b'{}')
+        for index in range(3):
+            (plans / ('sync-plan-push-20000101T000000Z-%08x.json' % index)).write_bytes(b'{}')
+        # 讀不了的項目（這裡是同樣命名的目錄，排在最新的位置）只略過，不擋住其他 plan
+        (plans / 'sync-plan-push-99991231T235959Z-00000000.json').mkdir()
+        self.edit()
+        output = self.raw(['plan', '--operation', 'push', '--config', config])
+        plan_id = [l for l in output.splitlines() if l.startswith('PLAN_ID: ')][0][len('PLAN_ID: '):]
+        self.assertIn('OK: approved commit pushed', self.raw(['push', '--config', config, '--approve', plan_id]))
+        self.assertIn('PLAN_NOT_FOUND', self.raw(['push', '--config', config, '--approve', '0' * 64], expected=66))
+
+    def test_unparseable_plan_document_is_labelled(self):
+        # 語法錯誤或不是 UTF-8 的 plan 檔與結構錯誤的一樣回 INVALID_PLAN，不是 IO_ERROR（#59）
+        self.plan()
+        for content in (b'{"created": 1, "plan": ', b'\xff\xfe not text', b''):
+            with self.subTest(content=content):
+                self.planfile.write_bytes(content)
+                token = hashlib.sha256(content).hexdigest()
+                before = self.state()
+                output = self.raw(['push', '--source', self.src, '--destination', self.dst, '--remote', self.remote,
+                                   '--branch', 'main', '--plan', self.planfile, '--scanner', self.scanner,
+                                   '--approve', token], expected=65)
+                self.assertIn('INVALID_PLAN', output)
+                self.assertIn('DIAGNOSTIC: ', output)
+                self.assertNotIn('IO_ERROR', output)
+                self.assertEqual(before, self.state())
+
+    def test_check_replaces_a_corrupt_cache(self):
+        # 損壞的 last-check.json 等同沒有快取：照常探測並覆寫，不需要使用者加 --force（#59）
+        config = self.write_config()
+        cache = self.root / 'plans/last-check.json'
+        cache.parent.mkdir()
+        for content in (b'{"checked": ', b'\xff\xfe', b'[]', b'null'):
+            with self.subTest(content=content):
+                cache.write_bytes(content)
+                output = self.raw(['check', '--config', config])
+                self.assertIn('REMOTE: UP_TO_DATE', output)
+                self.assertNotIn('CHECKED_TODAY', output)
+                self.assertEqual(json.loads(cache.read_bytes())['result'], 'UP_TO_DATE')
+                self.assertIn('CHECKED_TODAY', self.raw(['check', '--config', config]))
+
+    @unittest.skipIf(WINDOWS, 'the ssh and ssh-keygen stand-ins are POSIX shell scripts')
+    def test_doctor_probes_the_port_of_the_remote(self):
+        # known_hosts 的查詢與連線探測要用 remote 的 port；沒有 port 時指令不變（#59）
+        tools = self.root / 'ssh-tools'
+        tools.mkdir()
+        log = self.root / 'ssh-calls.log'
+        for name in ('ssh', 'ssh-keygen'):
+            tool = tools / name
+            tool.write_text('#!/bin/sh\nprintf \'%s %s\\n\' ' + name + ' "$*" >> "' + str(log) + '"\nexit 1\n')
+            tool.chmod(0o755)
+        env = dict(self.env, PATH=str(tools) + os.pathsep + self.env['PATH'])
+
+        def doctor(remote):
+            log.write_text('')
+            config = self.write_config(remote=remote)
+            result = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(config)], env=env, cwd=self.root,
+                                    capture_output=True, timeout=120, text=True)
+            return result.stdout, log.read_text().splitlines()
+
+        known = str(self.home / '.ssh/known_hosts')
+        options = ('-F /dev/null -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes '
+                   '-o UpdateHostKeys=no -o UserKnownHostsFile=' + known)
+        output, calls = doctor('ssh://git@example.test:2222/owner/repo.git')
+        self.assertEqual(calls, ['ssh-keygen -F [example.test]:2222 -f ' + known,
+                                 'ssh ' + options + ' -p 2222 -T git@example.test'])
+        self.assertIn('FAIL known_hosts: [example.test]:2222 missing', output)
+        self.assertIn('ssh-keyscan -p 2222 example.test >> ~/.ssh/known_hosts', output)
+        for remote in ('ssh://git@example.test/owner/repo.git', 'git@example.test:owner/repo.git',
+                       'ssh://git@example.test:22/owner/repo.git'):
+            with self.subTest(remote=remote):
+                output, calls = doctor(remote)
+                self.assertEqual(calls, ['ssh-keygen -F example.test -f ' + known,
+                                         'ssh ' + options + ' -T git@example.test'])
+                self.assertIn('FAIL known_hosts: example.test missing', output)
+                self.assertIn('ssh-keyscan example.test >> ~/.ssh/known_hosts', output)
+        output, calls = doctor('ssh://git@example.test:99999/owner/repo.git')
+        self.assertEqual(calls, [])
+        self.assertIn('FAIL remote: ssh://git@example.test:99999/owner/repo.git has an invalid port', output)
+
     def auto_plan(self, config):
         output = self.raw(['plan', '--operation', 'in', '--config', config])
         lines = output.splitlines()

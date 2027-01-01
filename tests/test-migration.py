@@ -326,6 +326,31 @@ sys.exit(10 if secret else 0)
         target.symlink_to(self.src / 'dot_claude/CLAUDE.md')
         self.migration('apply', expected=65)
 
+    def test_archived_coordination_metadata_refused_before_the_lock(self):
+        # 與其他指令相同：封存協定留下的標記存在時，轉換的每個指令都在取 lock 之前拒絕並原樣保留（#59）
+        names = ('ai-agent-cohort.json', 'ai-agent-cohort.lock', 'ai-agent-launch-readers')
+        for name in names:
+            with self.subTest(command='plan', name=name):
+                marker = self.src / '.git' / name
+                marker.write_text('existing coordination evidence')
+                before = self.state()
+                self.assertIn(b'BLOCKED_UNSUPPORTED_COORDINATION', self.migration('plan', expected=73))
+                self.assertEqual(before, self.state())
+                self.assertFalse((self.src / '.git/ai-agent-sync.lock').exists())
+                self.assertFalse(self.backup.exists())
+                marker.unlink()
+        self.migration('plan')
+        marker = self.src / '.git' / names[0]
+        marker.write_text('existing coordination evidence')
+        before = self.state()
+        for command in ('apply', 'verify', 'rollback'):
+            with self.subTest(command=command):
+                self.assertIn(b'BLOCKED_UNSUPPORTED_COORDINATION', self.migration(command, expected=73))
+                self.assertEqual(before, self.state())
+                self.assertFalse((self.src / '.git/ai-agent-sync.lock').exists())
+        marker.unlink()
+        self.migration('apply')
+
     def test_partial_failure_restores_legacy(self):
         self.migration('plan')
         spec = importlib.util.spec_from_file_location('migration_test_api', SCRIPTS / 'sync-migrate.py')

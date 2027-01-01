@@ -528,6 +528,7 @@ def main():
     else:
         w.need(args.approve and re.fullmatch('[0-9a-f]{64}', args.approve), 'USAGE: --approve MIGRATION_ID required', 64)
     w.layout(args, legacy=True)  # Includes removed legacy paths, before locking.
+    w.refuse_coordination(args.source)
     with tempfile.TemporaryDirectory(prefix='ai-agent-migration-', dir=str(a.temporary_root())) as tmp:
         a.make_private(tmp)
         with w.lock(Path(args.source).resolve()):
