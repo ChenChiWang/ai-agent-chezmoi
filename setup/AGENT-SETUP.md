@@ -148,11 +148,20 @@ is in place. **ASK THE USER** whether to apply. Then:
 
 ```sh
 chezmoi apply --no-tty      # see Step 4A for an EOF stop at an overwrite prompt
-gitleaks dir --no-banner --exit-code 10 "$SRC"
+SCAN=$(mktemp -d)
+printf '[extend]\nuseDefault = true\n' > "$SCAN/gitleaks.toml"
+: > "$SCAN/empty.ignore"
+gitleaks dir "$SRC" --config "$SCAN/gitleaks.toml" --gitleaks-ignore-path "$SCAN/empty.ignore" \
+  --ignore-gitleaks-allow --redact=100 --verbose --no-banner --no-color --exit-code 10
+echo "exit=$?"; rm -rf "$SCAN"
 ```
 
-A `gitleaks` exit code of 10 means a finding: show the file and rule, remove the
-secret from the source, and scan again. Do not continue with a finding.
+This is the scan the engine runs on every later write, applied to the whole source: the
+default rules only, no ignore file, `gitleaks:allow` comments not honoured, and every
+value redacted, so the output can be shown as it is. Continue only on exit 0. Exit 10
+is a finding: show its `File`, `RuleID` and `Line`, remove the secret from the source
+and scan again; never add an allow comment or an ignore entry to get past it. Any other
+exit code is a scanner failure: report it and stop.
 
 ### 4B.5 the baseline commit and first push
 
@@ -181,9 +190,16 @@ Derive the values you can:
 - `plan_dir`: `$HOME/.local/state/ai-agent/plans`
 - `author_name` / `author_email`: the source repository's `git config user.name` / `user.email`
 - `profile`: `claude-codex` if both CLIs are on PATH, otherwise `claude` or `codex`
+- `repository_profile`: only when the source serves more products than this machine
+  deploys. The source serves `claude` if it has `dot_claude/CLAUDE.md.tmpl`, `codex` if
+  it has `dot_codex/AGENTS.md.tmpl` and `agy` if it has `dot_gemini/GEMINI.md.tmpl`. If
+  that set is larger than `profile`, set `repository_profile` to the profile that names
+  all of them (for example `claude-codex` on a machine whose `profile` is `claude`);
+  otherwise omit it. Without it the first incoming commit that touches a file of the
+  other product is refused with `BLOCKED_OUT_OF_SCOPE_HISTORY`.
 - `scanner`: omit (the deployed adapter is used)
 
-**ASK THE USER** for two values, showing the table from README "Setup notes":
+**ASK THE USER** for two values, showing the `writer` table from the README section "Parameter file":
 `writer` (which agents may publish on this machine) and `auto_in` (apply shared-text
 incoming changes without asking; only for a sole pusher). Then write
 `~/.config/ai-agent/sync.local.json` with mode 600 and create `plan_dir` with mode 700.

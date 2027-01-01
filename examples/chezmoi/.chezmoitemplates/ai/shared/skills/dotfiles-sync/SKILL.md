@@ -149,7 +149,7 @@ global rules, the existing shared skill source for workflow knowledge, or the re
 project's authoritative documentation for project-specific knowledge. Do not create
 an extra global memory database, save all chat, or treat an inference as a confirmed
 preference. Read the current source and reconcile with it before editing; never edit
-generated CLAUDE.md/AGENTS.md or generated skill copies as the source. Project memory
+generated CLAUDE.md/AGENTS.md/GEMINI.md or generated skill copies as the source. Project memory
 outside the v2 mapping uses that project's separately authorized workflow, not v2
 publication. Writing a source file is recorded locally, not synced. Apply/publish
 only under the same reviewed-plan contract below; do not infer push authorization
@@ -204,7 +204,8 @@ Every option can still be given explicitly instead of, or in addition to, the fi
 
 For publication, choose `plan --operation push`. Supply explicit `--author-name`,
 `--author-email` and optionally `--message` for a new commit. Plans are private new
-JSON files outside both roots and expire after one hour. The output identifies
+JSON files outside the source checkout and the deployment regions, and expire after
+one hour. The output identifies
 changed paths/hashes, generated outputs, outbound commits, branch, remote identifier
 and `PLAN_ID`; inspect the JSON for the exact remote and candidate identities.
 Review the actual edits at those hashes and every listed outbound commit. Hashes
