@@ -6,7 +6,7 @@
 放進一份 chezmoi source，同步到你的每一台機器，並讓 agent 自己在**開工與收工時安全地同步**：
 開工先拉最新、收工經你核准後才發布。macOS、Linux 與透過 WSL 的 Windows 可以完整同步；原生 Windows
 經 Git Bash 也可以完整同步（experimental），或只跟隨共用規則。見[平台](#平台)。
-Antigravity CLI（`agy`）支援為新增功能，只在一台原生 Windows 機器上執行過：它收得到指示與 skills，但無法執行同步檢查；不支援 Gemini CLI。
+Antigravity CLI（`agy`）支援為新增功能，只在一台原生 Windows 機器上執行過：當時它收到了指示與 skills，但無法執行同步檢查；不支援 Gemini CLI。
 
 ## 讓 agent 幫你上線（推薦）
 
@@ -52,7 +52,7 @@ server、各自怎麼安裝、需要哪些環境變數的名稱（不寫值）�
 遵守的指示，不是引擎強制執行的檢查。claude.ai 帳號上設定的 connector 與專案自己的 `.mcp.json` 不屬於
 本機的使用者設定，這裡沒有需要同步的東西。
 
-**agent 的三個 checkpoint**（寫在共用指示裡，兩個 agent 都遵守）：
+**agent 的三個 checkpoint**（寫在共用指示裡，每個已啟用的 agent 都遵守）：
 
 1. **開工**：每個 session 第一回合先跑 `status` 與 `check`，落後就建 plan 套用（每天只真的探測遠端一次）。
 2. **記錄**：確認為長期有效的偏好或規則，寫進 source，回報「本機已記錄」。
@@ -124,8 +124,8 @@ agent 的指令。
 `claude-codex-agy`（若 repo 包含比本機部署更多的產品，可用 `repository_profile` 指定超集）；`plan_dir`
 必須在 source 之外，也不能在 `.claude`、`.codex`、`.agents`、`.gemini`、`.config/ai-agent` 之下；
 `remote` 用 `ssh://` 或 `git@host:path`。Codex 預設 sandbox 沒有網路也不能寫 HOME，所以 `check` 會回
-`CHECK_SKIPPED`，讓 Claude 當 writer 即可，不要為了同步放寬 sandbox。Antigravity CLI（`agy`）在原生 Windows
-的 sandbox 內完全無法啟動引擎，只會回報檢查無法執行；已驗證的範圍與既有 source 的啟用步驟見
+`CHECK_SKIPPED`，讓 Claude 當 writer 即可，不要為了同步放寬 sandbox。在唯一測試過的原生 Windows 11
+機器上，Antigravity CLI（`agy`）1.6.7 的 sandbox 阻止引擎啟動，agent 回報檢查無法執行；已驗證的範圍與既有 source 的啟用步驟見
 [Enabling agy](./docs/sync-v2.md#enabling-agy)。
 
 ## 日常使用
@@ -172,7 +172,7 @@ powershell -ExecutionPolicy Bypass -File setup\windows-follow.ps1 -Apply -Expect
 把既有的 `~/.claude/CLAUDE.md`、`settings.json` 內容併進 source（每一步先給你看、經你確認），
 `chezmoi apply` 後掃描、做第一個 commit，並在你核准後推到你提供的**空的私有 repo**。之後每台機器都走一般流程。
 
-skill 集合由 source 自己決定：`shared/skills/` 底下每個含有 `SKILL.md` 的目錄，加上它的兩個單行包裝檔。
+skill 集合由 source 自己決定：`shared/skills/` 底下每個含有 `SKILL.md` 的目錄，加上 source 服務的每個 agent 各一個單行包裝檔。
 新增或移除 skill 和其他的 source 修改一樣，經過核准的 plan 發布與接收（見
 [skill set](./docs/sync-v2.md#skill-set)）。已知限制：一個 skill 只有一個 `SKILL.md`，帶有其他檔案的 skill
 維持不納管；既有的 legacy v1 使用者若要保留轉換與

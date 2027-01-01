@@ -9,7 +9,7 @@ of work**: pull before starting, publish only after you approve. Full sync runs 
 Linux and Windows through WSL, and experimentally on native Windows through Git Bash; a
 Windows host can also just follow the shared rules. See [Platforms](#platforms).
 Antigravity CLI (`agy`) support is new and has run on one native Windows machine, where
-it receives instructions and skills but cannot run the sync checks; Gemini CLI is not
+it received instructions and skills but could not run the sync checks; Gemini CLI is not
 supported.
 
 ## Let an agent bring a machine up (recommended)
@@ -70,7 +70,7 @@ the agent follows, not a check the engine enforces. Connectors configured on a
 claude.ai account and a project's own `.mcp.json` are not local user configuration, so
 there is nothing here to sync for them.
 
-**Three agent checkpoints** (written into the shared instructions, followed by both agents):
+**Three agent checkpoints** (written into the shared instructions, followed by every enabled agent):
 
 1. **Start of work**: in the first turn of every session run `status` and `check`;
    if behind, build a plan and apply it (the remote is really probed once per day).
@@ -154,10 +154,11 @@ when a repository holds more products than this machine deploys); `plan_dir` mus
 outside the source and outside `.claude`, `.codex`, `.agents`, `.gemini` and
 `.config/ai-agent`; `remote` is `ssh://` or `git@host:path`. Codex runs in a sandbox
 without network or HOME writes by default, so its `check` returns `CHECK_SKIPPED`; make
-Claude the writer instead of widening the sandbox. Antigravity CLI (`agy`) on native
-Windows cannot start the engine inside its sandbox at all, so it reports that the check
-could not run; see [Enabling agy](./docs/sync-v2.md#enabling-agy) for what was verified
-and for adding it to an existing source.
+Claude the writer instead of widening the sandbox. On the one native
+Windows 11 machine tested with Antigravity CLI (`agy`) 1.6.7, its sandbox prevented the
+engine from starting and the agent reported that the check could not run; see
+[Enabling agy](./docs/sync-v2.md#enabling-agy) for what was verified and for adding it to
+an existing source.
 
 ## Day to day
 
@@ -212,7 +213,7 @@ makes the baseline commit and, after your approval, pushes to the **empty privat
 repository** you provide. Every later machine uses the normal path.
 
 The skill set is the source's own: every directory with a `SKILL.md` under
-`shared/skills/`, plus its two one-line wrappers. Adding or removing a skill is a change
+`shared/skills/`, plus one one-line wrapper per agent the source serves. Adding or removing a skill is a change
 to the source like any other, published and received through an approved plan (see
 [skill set](./docs/sync-v2.md#skill-set)). Known limits: a skill is a single `SKILL.md`,
 so skills with extra files stay unmanaged; legacy v1 users who want a conversion with

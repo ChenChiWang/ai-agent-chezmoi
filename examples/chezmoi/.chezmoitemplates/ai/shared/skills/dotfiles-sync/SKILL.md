@@ -128,11 +128,13 @@ The remote is probed once per local day per machine: `CHECKED_TODAY` repeats the
 earlier result and needs no further action at start; use `--force` only when the
 user asks for a fresh probe or at the finish checkpoint.
 `CHECK_SKIPPED` means the sandbox has no network: report remote freshness as
-unknown and continue; do not request sandbox escalation for it. If the execution
-environment refuses to start the command at all (the shell does not run, or the engine
-files cannot be read), treat it like `CHECK_SKIPPED`: say in one line that the
-checkpoint could not run and that remote freshness is unknown, then continue. Do not
-retry another way and do not request sandbox escalation for it. If inspection
+unknown and continue; do not request sandbox escalation for it. Only when the
+execution environment itself prevents the shell or the engine from starting, and getting
+past it would mean widening the sandbox or changing the execution mode, say in one line
+that the checkpoint could not run and that remote freshness is unknown, then continue
+with existing memory. This is not an engine result: any output or exit code from the
+engine, a missing dependency and a missing parameter file keep their own rules. Do not
+try another route. If inspection
 permission itself is missing, request exactly that. On `UP_TO_DATE`, begin work without any write or empty
 commit. On `BEHIND`, create an incoming plan, review its actual content and
 identities, then execute `in` under `auto_in` or existing explicit authorization;

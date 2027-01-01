@@ -17,9 +17,12 @@ Tracking issue #50 (phases 3 and 4).
 - **Phase 3 — agent text**: `SKILL.md` names `--agent agy`, the `agy` profiles, the
   `dot_gemini` wrapper and `.gemini` as a region `plan_dir` must avoid, says that a
   product is added only by the reviewed conversion, and tells an agent whose
-  environment cannot start the command to report that in one line and continue. The
+  execution environment prevents the command from starting to report that in one line
+  and continue, without overriding the rules for engine results, missing dependencies
+  or a missing parameter file. The
   shared instructions list `agy` as an `--agent` value. `setup/AGENT-SETUP.md` states
-  that bring-up does not set up `agy`.
+  that bring-up does not set up `agy`. The shared instructions no longer say that native
+  Windows cannot run the engine.
 
 ## 2027-01-01 — Antigravity CLI (`agy`) engine support, reference overlay and `enable-agy` conversion
 
