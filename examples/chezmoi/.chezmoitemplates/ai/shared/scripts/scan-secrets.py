@@ -93,13 +93,13 @@ ACL_ALLOW = ('A', 'XA')
 
 def parse_sddl(text):
     """SDDL 字串 → (owner SID, [(ACE 類型, 旗標, 權限遮罩, SID)])。只看 O: 與 D: 區段；別名翻成 SID，
-    未知別名原樣保留（之後一律視為其他主體）。格式不對就 ValueError。"""
-    owner = re.search(r'O:(S-[0-9-]+|[A-Z]{2})', text)
-    dacl = re.search(r'D:[A-Z]*((?:\([^)]*\))*)', text)
-    if not owner or not dacl:
+    未知別名原樣保留（之後一律視為其他主體）。格式不對或為 NULL DACL（NO_ACCESS_CONTROL）就 ValueError。"""
+    owner = re.search(r'O:(S-[0-9-]+|[A-Z]{2})(?=$|[GDS]:)', text)
+    dacl = re.search(r'D:([A-Z]*)((?:\([^)]*\))*)(?=$|[OGS]:)', text)
+    if not owner or not dacl or not re.fullmatch(r'(?:P|AR|AI)*', dacl.group(1)):
         raise ValueError('sddl')
     aces = []
-    for ace in re.findall(r'\(([^)]*)\)', dacl.group(1)):
+    for ace in re.findall(r'\(([^)]*)\)', dacl.group(2)):
         fields = ace.split(';')
         if len(fields) < 6:
             raise ValueError('sddl ace')
