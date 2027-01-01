@@ -8,8 +8,9 @@ every machine you use, and let the agents themselves **sync safely at the start 
 of work**: pull before starting, publish only after you approve. Full sync runs on macOS,
 Linux and Windows through WSL, and experimentally on native Windows through Git Bash; a
 Windows host can also just follow the shared rules. See [Platforms](#platforms).
-Antigravity CLI (`agy`) support is new and has not run on a real machine yet; Gemini CLI
-is not supported.
+Antigravity CLI (`agy`) support is new and has run on one native Windows machine, where
+it receives instructions and skills but cannot run the sync checks; Gemini CLI is not
+supported.
 
 ## Let an agent bring a machine up (recommended)
 
@@ -153,9 +154,10 @@ when a repository holds more products than this machine deploys); `plan_dir` mus
 outside the source and outside `.claude`, `.codex`, `.agents`, `.gemini` and
 `.config/ai-agent`; `remote` is `ssh://` or `git@host:path`. Codex runs in a sandbox
 without network or HOME writes by default, so its `check` returns `CHECK_SKIPPED`; make
-Claude the writer instead of widening the sandbox. Antigravity CLI (`agy`) support is
-new and has not run on a real machine yet; see [Enabling agy](./docs/sync-v2.md#enabling-agy)
-for adding it to an existing source.
+Claude the writer instead of widening the sandbox. Antigravity CLI (`agy`) on native
+Windows cannot start the engine inside its sandbox at all, so it reports that the check
+could not run; see [Enabling agy](./docs/sync-v2.md#enabling-agy) for what was verified
+and for adding it to an existing source.
 
 ## Day to day
 
