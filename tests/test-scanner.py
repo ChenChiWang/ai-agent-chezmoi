@@ -402,7 +402,22 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(aces[2][3], "S-1-5-32-544")
         self.assertEqual(API["parse_sddl"](self.DIRECTORY)[1][3], ("A", "OICI", 0x1F01FF, "S-1-3-4"))
         self.assertEqual(API["parse_sddl"]("O:BAD:(A;;GRGW;;;WD)"), ("S-1-5-32-544", [("A", "", 0xC0000000, "WD")]))
-        for bad in ("", "O:" + self.ME, "O:" + self.ME + "D:(A;;ZZ;;;SY)", "O:" + self.ME + "D:(A;;FA)"):
+        self.assertEqual(
+            API["parse_sddl"]("O:" + self.ME + "D:PAI(A;;FA;;;" + self.ME + ")S:AI(AU;SAFA;WD;;;WD)"),
+            (self.ME, [("A", "", 0x1F01FF, self.ME)]),
+        )
+        # NULL DACL（D:NO_ACCESS_CONTROL，代表所有人完全控制）、非法旗標與尾端殘留文字皆必須拒絕
+        for bad in (
+            "",
+            "O:" + self.ME,
+            "O:" + self.ME + "D:(A;;ZZ;;;SY)",
+            "O:" + self.ME + "D:(A;;FA)",
+            "O:" + self.ME + "D:NO_ACCESS_CONTROL",
+            "O:" + self.ME + "D:NO_ACCESS_CONTROLS:AI(AU;SAFA;WD;;;WD)",
+            "O:" + self.ME + "D:XYZ(A;;FA;;;SY)",
+            "O:" + self.ME + "D:PAI(A;;FA;;;SY)garbage",
+            "O:BAD_SIDD:(A;;FA;;;SY)",
+        ):
             with self.assertRaises(ValueError):
                 API["parse_sddl"](bad)
         private, writable = API["acl_private"], API["acl_foreign_writable"]
