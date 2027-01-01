@@ -838,6 +838,125 @@ sys.exit(10 if secret else 0)
         self.remote.mkdir()
         self.assertIn('NETWORK_ERROR', self.raw(base, expected=71))
 
+    def test_check_cache_invalidates_on_head_branch_and_remote_changes(self):
+        config = self.write_config()
+        self.assertIn('REMOTE: UP_TO_DATE', self.raw(['check', '--config', config]))
+        cache_path = self.root / 'plans/last-check.json'
+        cached = json.loads(cache_path.read_text(encoding='utf-8'))
+        self.assertEqual(cached['branch'], 'main')
+        self.assertEqual(cached['remote_id'], hashlib.sha256(str(self.remote.resolve()).encode()).hexdigest())
+        self.assertNotIn('remote', cached)
+        # 遠端推進後，套用 in 會讓本地 HEAD 改變；之後不帶 --force 的 check 必須重探而非回報舊的 BEHIND 1
+        self.incoming()
+        self.assertIn('REMOTE: BEHIND 1', self.raw(['check', '--config', config, '--force']))
+        output = self.raw(['plan', '--operation', 'in', '--config', config])
+        plan_id = [l for l in output.splitlines() if l.startswith('PLAN_ID: ')][0][len('PLAN_ID: '):]
+        self.raw(['in', '--config', config, '--approve', plan_id])
+        refreshed = self.raw(['check', '--config', config])
+        self.assertNotIn('CHECKED_TODAY', refreshed)
+        self.assertIn('REMOTE: UP_TO_DATE', refreshed)
+        # 本地新增 commit 後，HEAD 改變亦須讓今日快取失效
+        self.edit('\nLocal commit invalidating cache.\n')
+        self.git(self.src, 'add', REL)
+        self.git(self.src, 'commit', '-qm', 'local ahead for cache check')
+        ahead = self.raw(['check', '--config', config])
+        self.assertNotIn('CHECKED_TODAY', ahead)
+        self.assertIn('REMOTE: AHEAD 1', ahead)
+        # 沙箱內無網路且本地 HEAD 已偏離快取時，回報 CHECK_SKIPPED，不得拿舊 HEAD 的結果當今日結果
+        self.edit('\nSecond local commit in sandbox.\n')
+        self.git(self.src, 'add', REL)
+        self.git(self.src, 'commit', '-qm', 'second local commit')
+        env = dict(self.env, CODEX_SANDBOX_NETWORK_DISABLED='1')
+        sandbox = subprocess.run([SH, str(ENGINE), 'check', '--config', str(config), '--agent', 'codex'],
+                                 env=env, cwd=self.root, capture_output=True, timeout=120)
+        self.assertEqual(sandbox.returncode, 0, sandbox.stdout + sandbox.stderr)
+        self.assertIn(b'CHECK_SKIPPED', sandbox.stdout)
+        self.assertNotIn(b'CHECKED_TODAY', sandbox.stdout)
+        self.assertNotIn(b'previous result', sandbox.stdout)
+        # 換成不同 remote 時，共用同一個 plan_dir 的快取也必須失效
+        other_remote = self.root / 'other-remote.git'
+        self.run_cmd(['git', 'clone', '--bare', '-q', self.src, other_remote])
+        other_config = self.write_config(remote=str(other_remote))
+        switched = self.raw(['check', '--config', other_config])
+        self.assertNotIn('CHECKED_TODAY', switched)
+        self.assertIn('REMOTE: UP_TO_DATE', switched)
+        # 快取裡記錄的 branch 不同時，也必須重新探測
+        doc = json.loads(cache_path.read_text(encoding='utf-8'))
+        doc['branch'] = 'other-branch'
+        cache_path.write_text(json.dumps(doc), encoding='utf-8')
+        branch_changed = self.raw(['check', '--config', other_config])
+        self.assertNotIn('CHECKED_TODAY', branch_changed)
+        self.assertIn('REMOTE: UP_TO_DATE', branch_changed)
+
+    def test_plan_dir_boundary_enforced_by_check_plan_and_doctor(self):
+        for bad_dir in (self.src / 'forbidden-plans', self.dst / '.claude/forbidden-plans'):
+            config = self.write_config(plan_dir=str(bad_dir))
+            self.assertIn('INVALID_PLAN_PATH', self.raw(['check', '--config', config], expected=65))
+            self.assertFalse(bad_dir.exists())
+            self.assertIn('INVALID_PLAN_PATH', self.raw(['plan', '--operation', 'in', '--config', config], expected=65))
+            self.assertFalse(bad_dir.exists())
+            doc = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(config)], env=self.env, cwd=self.root,
+                                 capture_output=True, timeout=120, text=True, encoding='utf-8')
+            self.assertEqual(doc.returncode, 1, doc.stdout)
+            self.assertIn('FAIL plan_dir:', doc.stdout)
+            self.assertIn('inside the source or a deployment region', doc.stdout)
+        if not WINDOWS:
+            real_plans = self.root / 'real-plans'
+            real_plans.mkdir(mode=0o700)
+            link_plans = self.root / 'link-plans'
+            link_plans.symlink_to(real_plans, target_is_directory=True)
+            config = self.write_config(plan_dir=str(link_plans))
+            self.assertIn('BLOCKED_SYMLINK', self.raw(['check', '--config', config], expected=65))
+            self.assertIn('BLOCKED_SYMLINK', self.raw(['plan', '--operation', 'in', '--config', config], expected=65))
+            doc = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(config)], env=self.env, cwd=self.root,
+                                 capture_output=True, timeout=120, text=True, encoding='utf-8')
+            self.assertEqual(doc.returncode, 1, doc.stdout)
+            self.assertIn('FAIL plan_dir:', doc.stdout)
+            self.assertIn('symlink', doc.stdout)
+
+    def test_unrelated_remote_history_reports_diverged_and_non_fast_forward(self):
+        orphan_remote = self.root / 'orphan-remote.git'
+        orphan_work = self.root / 'orphan-work'
+        self.run_cmd(['git', 'init', '--bare', '-b', 'main', '-q', orphan_remote])
+        self.run_cmd(['git', 'init', '-b', 'main', '-q', orphan_work])
+        self.git(orphan_work, 'config', 'user.name', 'Test Author')
+        self.git(orphan_work, 'config', 'user.email', 'test@example.invalid')
+        (orphan_work / 'README.md').write_text('unrelated\n', encoding='utf-8')
+        self.git(orphan_work, 'add', 'README.md')
+        self.git(orphan_work, 'commit', '-qm', 'unrelated root commit')
+        self.git(orphan_work, 'push', '-q', orphan_remote, 'main')
+        base = ['--source', self.src, '--destination', self.dst, '--remote', orphan_remote,
+                '--branch', 'main', '--scanner', self.scanner]
+        self.assertIn('REMOTE: DIVERGED', self.raw(['check'] + base))
+        self.assertIn('BLOCKED_NON_FAST_FORWARD',
+                      self.raw(['plan', '--operation', 'in', '--plan', self.root / 'orphan-in.json'] + base, expected=66))
+        self.assertIn('BLOCKED_NON_FAST_FORWARD',
+                      self.raw(['plan', '--operation', 'push', '--plan', self.root / 'orphan-push.json'] + base, expected=66))
+
+    def test_doctor_utf8_settings_and_blocking_markers(self):
+        config = self.write_config()
+        settings = self.dst / '.claude/settings.json'
+        original = settings.read_bytes()
+        migration_journal = self.src / '.git/ai-agent-migration-transaction'
+        cohort_marker = self.src / '.git/ai-agent-cohort.json'
+        try:
+            payload = json.loads(original.decode('utf-8'))
+            payload['statusLine'] = '狀態 ✓'
+            settings.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+            migration_journal.mkdir(mode=0o700)
+            cohort_marker.write_text('{}', encoding='utf-8')
+            doc = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(config)], env=self.env, cwd=self.root,
+                                 capture_output=True, timeout=120, text=True, encoding='utf-8')
+            self.assertIn('OK   settings: read-only sync commands pre-allowed; in/push prompt', doc.stdout)
+            self.assertIn('WARN source_state: migration recovery journal present', doc.stdout)
+            self.assertIn('WARN source_state: archived coordination marker ai-agent-cohort.json present', doc.stdout)
+        finally:
+            settings.write_bytes(original)
+            if migration_journal.exists():
+                remove_tree(migration_journal)
+            if cohort_marker.exists():
+                cohort_marker.unlink()
+
     def auto_plan(self, config):
         output = self.raw(['plan', '--operation', 'in', '--config', config])
         lines = output.splitlines()
