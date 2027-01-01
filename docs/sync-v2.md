@@ -25,6 +25,8 @@ completely; a partial product is refused with `BLOCKED_LAYOUT` (exit 65). Along 
 history and from `HEAD` to the working tree the product set may stay the same or grow up
 to `--repository-profile`, and may never shrink (`BLOCKED_LAYOUT`). Generated targets are
 rendered only for products that are present in both `--profile` and the snapshot.
+`status` applies the same rule, omitting a product only when none of its own files is in
+the working tree, the index, or `HEAD`.
 
 The Phase 4
 cohort/lease protocol (`DEFERRED_READERS`, receipts, kernel mutex) was removed from the

@@ -70,6 +70,22 @@ def snapshot_profile(paths, skills, limit_profile):
     return profile
 
 
+def present_source_profile(src, skills, limit_profile, git_has_any):
+    """依 snapshot_profile 的規則，從工作目錄、index 與 HEAD 判斷 source 具備的產品集合。
+    一個產品只有在三處都完全沒有它的專屬檔案時才省略；部分存在或在工作目錄遺失的產品
+    仍留在集合裡，交由後續檢查維持原本的精確拒絕訊息。"""
+    limit = api.products_of(limit_profile)
+    if len(limit) == 1:
+        return limit_profile
+    common = set.intersection(*(set(api.mapping(p, skills)[0]) for p in limit))
+    present = []
+    for product in limit:
+        own = tuple(p for p in api.mapping(product, skills)[0] if p not in common)
+        if any(os.path.lexists(src / rel) for rel in own) or git_has_any(own):
+            present.append(product)
+    return '-'.join(present) if present else limit_profile
+
+
 class Diagnostics:
     # 僅保存固定欄位；不保存例外文字、檔案路徑、locals 或子程序輸出。
     OPERATIONS = {
@@ -1186,11 +1202,14 @@ class Status:
             need(self.git('show-ref', '--verify', '--quiet', os.fsdecode(out.rstrip(b'\n')))[0] == 1,
                  'GIT_ERROR: unreadable HEAD', 70)
             head = ''
-        files = self.skill_paths(self.repository_profile, 'source')
+        # 先驗證工作目錄的 skill 集合（維持既有的檢查順序）
+        try:
+            working_skills = api.source_skills(self.src, self.repository_profile)
+        except (ValueError, OSError, api.ScanError):
+            raise Block(65, 'INVALID_PROFILE') from None
         # HEAD 還有、工作目錄已經沒有的 skill：等待發布的移除
-        retired, orphans = (), ()
+        head_paths, head_skills = [], ()
         if head:
-            head_paths = []
             for prefix, suffix in api.listed_skill_sources(self.repository_profile):
                 base, leaf = prefix.rstrip('/'), suffix.lstrip('/')
                 rc, out = self.git('ls-tree', head, '--', base + '/')
@@ -1203,8 +1222,32 @@ class Status:
                     need(rc == 0, 'GIT_ERROR: HEAD tree', 70)
                     if entry.rstrip(b'\n'):
                         head_paths.append(candidate)
-            retired = self.retired(head_paths, self.repository_profile, 'source')
-            orphans = self.retired(head_paths, self.profile, 'target')
+            try:
+                head_skills = api.skills_in(head_paths, self.repository_profile)
+            except (ValueError, OSError, api.ScanError):
+                raise Block(65, 'INVALID_SOURCE: skill set at HEAD') from None
+
+        def git_has_any(paths):
+            for rel in paths:
+                rc, entry = self.git('ls-files', '--stage', '--', rel)
+                need(rc == 0, 'GIT_ERROR: index read', 70)
+                if entry.strip():
+                    return True
+            if head:
+                for rel in paths:
+                    rc, entry = self.git('ls-tree', head, '--', rel)
+                    need(rc == 0, 'GIT_ERROR: HEAD tree', 70)
+                    if entry.strip():
+                        return True
+            return False
+
+        source_profile = present_source_profile(
+            self.src, api.skill_names(set(working_skills) | set(head_skills)),
+            self.repository_profile, git_has_any)
+        target_profile = '-'.join(p for p in api.products_of(self.profile) if p in api.products_of(source_profile))
+        files = api.mapping(source_profile, working_skills)[0]
+        retired = self.retired(head_paths, source_profile, 'source') if head else ()
+        orphans = self.retired(head_paths, target_profile, 'target') if (head and target_profile) else ()
         changed = False
         for rel in files + retired:
             need(unlinked(self.src / rel), 'INVALID_SOURCE: symlink: ' + rel, 65)
@@ -1269,7 +1312,7 @@ class Status:
             (work / 'source' / rel).unlink(missing_ok=True)
 
         drift = False
-        targets = self.skill_paths(self.profile, 'target')
+        targets = api.mapping(target_profile, working_skills)[1] if target_profile else ()
         render_env = dict(api.child_environment(work / 'home', self.tool_path),
                           XDG_CONFIG_HOME=str(work / 'home' / 'config'), XDG_CACHE_HOME=str(work / 'cache'),
                           XDG_DATA_HOME=str(work / 'home' / 'data'))
@@ -1353,9 +1396,9 @@ def doctor(args):
         counts[status] += 1
         print('%-4s %s: %s%s' % (status, item, detail, (' -> ' + fix) if fix else ''))
 
-    def run(cmd, timeout=15):
+    def run(cmd, timeout=15, env=None):
         try:
-            p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+            p = subprocess.run(cmd, env=env, capture_output=True, timeout=timeout)
             return p.returncode, p.stdout.decode(errors='replace'), p.stderr.decode(errors='replace')
         except (OSError, subprocess.SubprocessError):
             return None, '', ''
@@ -1406,9 +1449,44 @@ def doctor(args):
             if args.repository_profile and not (set(api.products_of(args.profile)) <= set(api.products_of(args.repository_profile))):
                 raise ValueError('invalid repository profile')
             api.validate_layout(src, dst, args.profile, source_profile=args.repository_profile)
-            skills = api.source_skills(src, args.repository_profile or args.profile)
-            files = api.mapping(args.repository_profile or args.profile, skills)[0]
-            deployed = api.mapping(args.profile, skills)[1]
+            limit_profile = args.repository_profile or args.profile
+            skills = api.source_skills(src, limit_profile)
+            git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                           GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
+                           GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0')
+            head_cache = []
+
+            def src_git(*git_args):
+                return run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                            '-C', str(src), '--no-lazy-fetch', *git_args], env=git_env)
+
+            def doctor_git_has_any(paths):
+                for rel in paths:
+                    rc, out, _ = src_git('ls-files', '--stage', '--', rel)
+                    if rc != 0 or out.strip():
+                        return True
+                if not head_cache:
+                    rc, out, _ = src_git('rev-parse', '--verify', 'HEAD')
+                    if rc == 0:
+                        head_cache.append(out.strip())
+                    else:
+                        rc_sym, ref_out, _ = src_git('symbolic-ref', 'HEAD')
+                        unborn = (rc_sym == 0 and src_git('show-ref', '--verify', '--quiet', ref_out.strip())[0] == 1)
+                        head_cache.append('' if unborn else None)
+                head_oid = head_cache[0]
+                if head_oid is None:
+                    return True
+                if head_oid:
+                    for rel in paths:
+                        rc, out, _ = src_git('ls-tree', head_oid, '--', rel)
+                        if rc != 0 or out.strip():
+                            return True
+                return False
+
+            source_profile = present_source_profile(src, skills, limit_profile, doctor_git_has_any)
+            target_profile = '-'.join(p for p in api.products_of(args.profile) if p in api.products_of(source_profile))
+            files = api.mapping(source_profile, skills)[0]
+            deployed = api.mapping(target_profile, skills)[1] if target_profile else ()
             missing = [p for p in files if not (src / p).is_file()]
             report('OK' if not missing else 'FAIL', 'source', '%s, %d/%d mapped files present' % (src, len(files) - len(missing), len(files)), '' if not missing else 'the private source is missing mapped files; check its layout')
             missing = [p for p in deployed if not (dst / p).is_file()]
