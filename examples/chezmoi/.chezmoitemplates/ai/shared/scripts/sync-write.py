@@ -70,18 +70,50 @@ def snapshot_profile(paths, skills, limit_profile):
     return profile
 
 
-def present_source_profile(src, skills, limit_profile, git_has_any):
+def product_roots(limit_profile):
+    """回傳 limit_profile 內各產品的（產品名, 專屬固定檔案, skill 包裝目錄前綴）。
+    由 api.mapping(product, ()) 減去共用檔案，並從 api.profile_skill_sources 取得包裝目錄前綴，
+    不依賴 skill 清單，也不寫死路徑字串。"""
+    limit = api.products_of(limit_profile)
+    common = set.intersection(*(set(api.mapping(p, ())[0]) for p in limit))
+    roots = []
+    for product in limit:
+        fixed = tuple(p for p in api.mapping(product, ())[0] if p not in common)
+        prefixes = tuple(prefix for prefix, _ in api.profile_skill_sources(product)[1:])
+        roots.append((product, fixed, prefixes))
+    return tuple(roots)
+
+
+def has_working_root(src, fixed, prefixes):
+    """工作目錄是否含有任一產品專屬固定檔案，或在包裝目錄前綴下含有任何項目。"""
+    if any(os.path.lexists(src / rel) for rel in fixed):
+        return True
+    for prefix in prefixes:
+        base = src / prefix.rstrip('/')
+        if not os.path.lexists(base):
+            continue
+        if api.is_redirected(base) or not base.is_dir():
+            return True
+        try:
+            with os.scandir(base) as entries:
+                if any(entries):
+                    return True
+        except OSError:
+            return True
+    return False
+
+
+def present_source_profile(src, limit_profile, git_has_any):
     """依 snapshot_profile 的規則，從工作目錄、index 與 HEAD 判斷 source 具備的產品集合。
-    一個產品只有在三處都完全沒有它的專屬檔案時才省略；部分存在或在工作目錄遺失的產品
-    仍留在集合裡，交由後續檢查維持原本的精確拒絕訊息。"""
+    以各產品的專屬固定檔案與 skill 包裝目錄前綴判定，不列舉 skill 名稱；一個產品只有在三處
+    都完全沒有這些專屬檔案或包裝目錄下的任何項目時才省略，其餘情況仍留在集合裡以既有訊息拒絕。"""
     limit = api.products_of(limit_profile)
     if len(limit) == 1:
         return limit_profile
-    common = set.intersection(*(set(api.mapping(p, skills)[0]) for p in limit))
     present = []
-    for product in limit:
-        own = tuple(p for p in api.mapping(product, skills)[0] if p not in common)
-        if any(os.path.lexists(src / rel) for rel in own) or git_has_any(own):
+    for product, fixed, prefixes in product_roots(limit_profile):
+        git_roots = fixed + tuple(p.rstrip('/') for p in prefixes)
+        if has_working_root(src, fixed, prefixes) or git_has_any(git_roots):
             present.append(product)
     return '-'.join(present) if present else limit_profile
 
@@ -1208,7 +1240,7 @@ class Status:
         except (ValueError, OSError, api.ScanError):
             raise Block(65, 'INVALID_PROFILE') from None
         # HEAD 還有、工作目錄已經沒有的 skill：等待發布的移除
-        head_paths, head_skills = [], ()
+        head_paths = []
         if head:
             for prefix, suffix in api.listed_skill_sources(self.repository_profile):
                 base, leaf = prefix.rstrip('/'), suffix.lstrip('/')
@@ -1223,7 +1255,7 @@ class Status:
                     if entry.rstrip(b'\n'):
                         head_paths.append(candidate)
             try:
-                head_skills = api.skills_in(head_paths, self.repository_profile)
+                api.skills_in(head_paths, self.repository_profile)
             except (ValueError, OSError, api.ScanError):
                 raise Block(65, 'INVALID_SOURCE: skill set at HEAD') from None
 
@@ -1241,9 +1273,7 @@ class Status:
                         return True
             return False
 
-        source_profile = present_source_profile(
-            self.src, api.skill_names(set(working_skills) | set(head_skills)),
-            self.repository_profile, git_has_any)
+        source_profile = present_source_profile(self.src, self.repository_profile, git_has_any)
         target_profile = '-'.join(p for p in api.products_of(self.profile) if p in api.products_of(source_profile))
         files = api.mapping(source_profile, working_skills)[0]
         retired = self.retired(head_paths, source_profile, 'source') if head else ()
@@ -1451,39 +1481,53 @@ def doctor(args):
             api.validate_layout(src, dst, args.profile, source_profile=args.repository_profile)
             limit_profile = args.repository_profile or args.profile
             skills = api.source_skills(src, limit_profile)
-            git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
-                           GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0',
-                           GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0')
-            head_cache = []
+            # 與 Status 相同：以最小子環境與獨立暫存家目錄呼叫 Git，隔離呼叫端的 GIT_DIR 等導向變數；
+            # 只在工作目錄缺少某產品時才延遲建立暫存目錄與呼叫 Git。
+            with contextlib.ExitStack() as stack:
+                git_env = None
+                head_cache = []
 
-            def src_git(*git_args):
-                return run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                            '-C', str(src), '--no-lazy-fetch', *git_args], env=git_env)
+                def src_git(*git_args):
+                    nonlocal git_env
+                    if git_env is None:
+                        try:
+                            home = stack.enter_context(
+                                tempfile.TemporaryDirectory(prefix='ai-agent-doctor-', dir=str(api.temporary_root())))
+                            api.make_private(home)
+                        except OSError:
+                            return None, '', ''
+                        git_env = dict(api.child_environment(home, os.environ.get('PATH', os.defpath)),
+                                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+                                       GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1',
+                                       GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1',
+                                       GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0')
+                    return run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+                                '-C', str(src), '--no-lazy-fetch', *git_args], env=git_env)
 
-            def doctor_git_has_any(paths):
-                for rel in paths:
-                    rc, out, _ = src_git('ls-files', '--stage', '--', rel)
-                    if rc != 0 or out.strip():
-                        return True
-                if not head_cache:
-                    rc, out, _ = src_git('rev-parse', '--verify', 'HEAD')
-                    if rc == 0:
-                        head_cache.append(out.strip())
-                    else:
-                        rc_sym, ref_out, _ = src_git('symbolic-ref', 'HEAD')
-                        unborn = (rc_sym == 0 and src_git('show-ref', '--verify', '--quiet', ref_out.strip())[0] == 1)
-                        head_cache.append('' if unborn else None)
-                head_oid = head_cache[0]
-                if head_oid is None:
-                    return True
-                if head_oid:
+                def doctor_git_has_any(paths):
                     for rel in paths:
-                        rc, out, _ = src_git('ls-tree', head_oid, '--', rel)
+                        rc, out, _ = src_git('ls-files', '--stage', '--', rel)
                         if rc != 0 or out.strip():
                             return True
-                return False
+                    if not head_cache:
+                        rc, out, _ = src_git('rev-parse', '--verify', 'HEAD')
+                        if rc == 0:
+                            head_cache.append(out.strip())
+                        else:
+                            rc_sym, ref_out, _ = src_git('symbolic-ref', 'HEAD')
+                            unborn = (rc_sym == 0 and src_git('show-ref', '--verify', '--quiet', ref_out.strip())[0] == 1)
+                            head_cache.append('' if unborn else None)
+                    head_oid = head_cache[0]
+                    if head_oid is None:
+                        return True
+                    if head_oid:
+                        for rel in paths:
+                            rc, out, _ = src_git('ls-tree', head_oid, '--', rel)
+                            if rc != 0 or out.strip():
+                                return True
+                    return False
 
-            source_profile = present_source_profile(src, skills, limit_profile, doctor_git_has_any)
+                source_profile = present_source_profile(src, limit_profile, doctor_git_has_any)
             target_profile = '-'.join(p for p in api.products_of(args.profile) if p in api.products_of(source_profile))
             files = api.mapping(source_profile, skills)[0]
             deployed = api.mapping(target_profile, skills)[1] if target_profile else ()
