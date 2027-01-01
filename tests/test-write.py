@@ -1392,6 +1392,85 @@ sys.exit(10 if secret else 0)
         self.assertEqual((clone_dst / '.codex/AGENTS.md').read_bytes(), expected_agents)
         self.assertEqual((clone_dst / '.agents/skills/dotfiles-sync/SKILL.md').read_bytes(), expected_skill)
 
+    def test_status_absent_and_partial_product_under_repository_profile(self):
+        # 1. profile=claude-codex、repository_profile=claude-codex-agy，source 完全沒有 agy 檔案：
+        #    status 回 NO_CHANGES（exit 0）且不動任何檔案；doctor 也回報 source/targets OK
+        before = self.state()
+        out = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                        '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                        '--scanner', self.scanner])
+        self.assertIn('NO_CHANGES', out)
+        self.assertEqual(before, self.state())
+        cfg = self.write_config(profile='claude-codex', repository_profile='claude-codex-agy')
+        doc_ok = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=self.env, cwd=self.root,
+                                capture_output=True, timeout=120, text=True)
+        self.assertIn('OK   source:', doc_ok.stdout)
+        self.assertIn('OK   targets:', doc_ok.stdout)
+        self.assertNotIn('FAIL source:', doc_ok.stdout)
+        self.assertNotIn('FAIL targets:', doc_ok.stdout)
+        # 2. 相同參數、source 只有部分 agy 檔案（僅有 adapters/agy.md）：必須拒絕且不動任何檔案
+        adapter = self.src / '.chezmoitemplates/ai/adapters/agy.md'
+        adapter.write_bytes(b'\n## Antigravity\n\nPartial fixture adapter.\n')
+        before_partial = self.state()
+        out_partial = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                '--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy',
+                                '--scanner', self.scanner], expected=65)
+        self.assertIn('INVALID_SOURCE: missing or unreadable: dot_gemini/GEMINI.md.tmpl', out_partial)
+        self.assertEqual(before_partial, self.state())
+        doc_partial = subprocess.run([SH, str(ENGINE), 'doctor', '--config', str(cfg)], env=self.env, cwd=self.root,
+                                     capture_output=True, timeout=120, text=True)
+        self.assertEqual(doc_partial.returncode, 1)
+        self.assertIn('FAIL source:', doc_partial.stdout)
+        adapter.unlink()
+        # 3. 相同規則適用於每個產品：profile=claude、repository_profile=claude-codex 的 Claude-only source
+        c_src, c_dst, c_remote = self.make_claude_only_repo('status-claude-only')
+        before_c = self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote))
+        out_c = self.raw(['status', '--source', c_src, '--destination', c_dst,
+                          '--profile', 'claude', '--repository-profile', 'claude-codex',
+                          '--scanner', self.scanner])
+        self.assertIn('NO_CHANGES', out_c)
+        self.assertEqual(before_c, self.snapshot_roots(('source', c_src), ('destination', c_dst), ('remote', c_remote)))
+
+    def test_status_repository_profile_agy_transition_and_local_removal(self):
+        # 4. 完整過渡流程：本地還在 claude-codex（無 agy）、遠端已有 enable-agy 轉換 commit；
+        #    收進前 status 正常、plan in 與核准 in 成功、收進後 status 為 NO_CHANGES 且不建立 .gemini 目標
+        self.publish_from_other(self.populate_agy_fixture, 'fixture enable agy')
+        profile_args = ['--profile', 'claude-codex', '--repository-profile', 'claude-codex-agy']
+        before = self.state()
+        out_before = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                               '--scanner', self.scanner, *profile_args])
+        self.assertIn('NO_CHANGES', out_before)
+        self.assertEqual(before, self.state())
+        in_plan = self.root / 'status-transition-in.json'
+        self.run_cmd([SH, ENGINE, 'plan', '--operation', 'in',
+                      '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main',
+                      '--plan', in_plan, '--scanner', self.scanner, *profile_args])
+        self.assertEqual(before, self.state())
+        in_id = hashlib.sha256(in_plan.read_bytes()).hexdigest()
+        self.run_cmd([SH, ENGINE, 'in',
+                      '--source', self.src, '--destination', self.dst,
+                      '--remote', self.remote, '--branch', 'main',
+                      '--plan', in_plan, '--scanner', self.scanner, '--approve', in_id, *profile_args])
+        out_after = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                              '--scanner', self.scanner, *profile_args])
+        self.assertIn('NO_CHANGES', out_after)
+        self.assertFalse((self.dst / '.gemini').exists())
+        self.assertTrue((self.src / '.chezmoitemplates/ai/adapters/agy.md').is_file())
+        # HEAD 已有 agy 時，工作目錄刪掉全部 agy 檔案（無論是否已 stage）屬於本地移除，status 仍須拒絕
+        self.remove_agy_sources(self.src)
+        before_rm = self.state()
+        out_rm = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                           '--scanner', self.scanner, *profile_args], expected=65)
+        self.assertIn('INVALID_SOURCE: missing or unreadable: .chezmoitemplates/ai/adapters/agy.md', out_rm)
+        self.assertEqual(before_rm, self.state())
+        self.git(self.src, 'add', '-A')
+        before_staged_rm = self.state()
+        out_staged_rm = self.raw(['status', '--source', self.src, '--destination', self.dst,
+                                  '--scanner', self.scanner, *profile_args], expected=65)
+        self.assertIn('INVALID_SOURCE: missing or unreadable: .chezmoitemplates/ai/adapters/agy.md', out_staged_rm)
+        self.assertEqual(before_staged_rm, self.state())
+
 
     # ---- skill 集合由 source 的目錄決定：新增、移除、碰撞與收編 ----
 
