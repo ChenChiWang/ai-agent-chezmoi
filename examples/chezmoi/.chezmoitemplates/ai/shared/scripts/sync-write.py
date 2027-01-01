@@ -258,8 +258,12 @@ def snapshot(root, paths, optional=(), expected=None):
     return {p: read(root / p, missing=p in optional, expected=(expected or {}).get(p, 0o644)) for p in paths}
 
 
+def file_summary(value):
+    return None if value is None else [digest(value[0]), value[1]]
+
+
 def summary(snap):
-    return {p: None if v is None else [digest(v[0]), v[1]] for p, v in snap.items()}
+    return {p: file_summary(v) for p, v in snap.items()}
 
 
 def canonical_mode(mode):
@@ -497,7 +501,9 @@ class Engine:
 
     def select(self, *sets):
         # 納入所有相關集合的路徑；只屬於部分集合的 skill，它的檔案可以不存在
-        union = api.skill_names(set().union(*sets))
+        # 每份快照已各自驗證上限；等量替換時聯集可以超過上限。
+        names = set().union(*sets)
+        union = (api.SKILLS[0],) + tuple(sorted(names - {api.SKILLS[0]}))
         changing = set(union) - set.intersection(*map(set, sets))
         self.files, self.targets = self.scope(union)
         self.optional = frozenset(p for p in self.files + self.targets if api.skill_of(p) in changing)
@@ -720,8 +726,23 @@ class Engine:
         rendered = self.render(self.candidate)
         self.scan(rendered, 'render')
         self.skill_set = self.skills(self.candidate)
-        # 遠端新增的 skill：它的路徑到這裡才知道。納入範圍並記錄目前的狀態，之後的過期檢查才涵蓋得到。
-        added = [p for p in self.candidate if p not in self.files], [p for p in rendered if p not in self.targets]
+        # 手動提交的移除已不在 HEAD。只處理遠端已發布、且本機未重新加入的路徑。
+        retired = {}
+        if self.a.operation == 'push' and commits:
+            entries = self.tree(self.remote_head)
+            published = self.skills(entries)
+            removed = set(published) - set(self.base_skills) - set(self.skill_set)
+            if removed:
+                profile = snapshot_profile({p.decode('utf-8', 'replace') for p in entries},
+                                           published, self.repository_profile)
+                common = '-'.join(p for p in api.products_of(self.profile) if p in api.products_of(profile))
+                if common:
+                    previous = self.render(self.scoped(self.remote_head, profile), common)
+                    retired = {p: v for p, v in previous.items() if api.skill_of(p) in removed}
+                    base_render.update(retired)
+                    self.base_skills = tuple(sorted(set(self.base_skills) | removed))
+        # 收進遠端的新增，或發布已提交的移除。納入範圍並記錄目前的狀態，之後的過期檢查才涵蓋得到。
+        added = [p for p in self.candidate if p not in self.files], [p for p in (*rendered, *retired) if p not in self.targets]
         if added[0] or added[1]:
             incoming = (snapshot(self.src, added[0], added[0], self.head_modes),
                         snapshot(self.dst, added[1], added[1], api.target_modes(added[1])))
@@ -816,6 +837,7 @@ class Engine:
         api.make_private(journal)
         diagnostics.transaction_started = True
         backups, committed, ref_attempted, made = [], False, False, []
+        attempted = 0
         index_lock = self.gd / 'index.lock'
         acquired = False
         try:
@@ -828,12 +850,17 @@ class Engine:
                 os.fsync(f.fileno())
             need(self.state() == self.before, 'BLOCKED_STALE_PLAN', 68)
             # 值為 None 代表檔案不存在：舊值 None 是建立，新值 None 是移除。journal 裡對應的欄位是 null。
-            changes = [(p, v) for p, v in changes if read(p, missing=True, expected=v[1] if v else 0o644) != v]
+            # 以核准快照決定寫入清單，避免把備份期間的外部編輯當成核准的舊值。
+            approved = {self.src / p: v for p, v in self.before['source'].items()}
+            approved.update({self.dst / p: v for p, v in self.before['target'].items()})
+            approved[self.gd / 'index'] = self.before['index']['index']
+            changes = [(p, v) for p, v in changes if approved[p] != file_summary(v)]
             changes.append((self.gd / 'index', (new_index, read(self.gd / 'index')[1])))
             manifest = []
             diagnostics.mark('backup_files')
             for n, (path, value) in enumerate(changes):
-                old = read(path, missing=True, expected=value[1] if value else 0o644)
+                old = read(path, missing=True, expected=approved[path][1] if approved[path] else 0o644)
+                need(file_summary(old) == approved[path], 'BLOCKED_STALE_PLAN', 68)
                 for label, item in (('old', old), ('new', value)):
                     if item is not None:
                         atomic(journal / ('%s-%d' % (label, n)), (item[0], 0o600))
@@ -847,6 +874,7 @@ class Engine:
             for n, (path, value) in enumerate(changes):
                 recorded = manifest[n]['old_hash'] and ((journal / ('old-%d' % n)).read_bytes(), manifest[n]['old_mode'])
                 need(read(path, missing=True, expected=manifest[n]['old_mode'] or 0o644) == recorded, 'BLOCKED_STALE_PLAN', 68)
+                attempted = n + 1
                 place(path, value, made)
             diagnostics.mark('update_ref')
             need(self.source_git('symbolic-ref', 'HEAD').decode().strip() == self.ref, 'BLOCKED_STALE_PLAN', 68)
@@ -874,7 +902,7 @@ class Engine:
             # Never overwrite a third-party edit while rolling back.
             recovered = True
             diagnostics.mark('restore_files')
-            for path, new, old in reversed(backups):
+            for path, new, old in reversed(backups[:attempted]):
                 try:
                     current = read(path, missing=True, expected=(old or new or (None, 0o644))[1])
                     if current == old:
@@ -947,7 +975,7 @@ class Engine:
             self.transact(new_head, fixes + [(self.dst / p, v) for p, v in self.rendered.items()],
                           (self.iso / 'index').read_bytes())
         else:
-            changes = fixes + [(self.dst / p, v) for p, v in self.rendered.items() if read(self.dst / p, missing=True, expected=v[1]) != v]
+            changes = fixes + [(self.dst / p, v) for p, v in self.rendered.items() if self.deployed[p] != v]
             if changes:
                 self.transact(new_head, changes, read(self.gd / 'index')[0])
                 applied = True
