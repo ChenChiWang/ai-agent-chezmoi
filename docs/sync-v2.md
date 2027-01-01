@@ -362,6 +362,16 @@ If a machine skipped step 1 and still runs an older deployed engine:
   inspect the remote script diff yourself, copy the remote scripts into
   `~/.config/ai-agent/bin/`, set `repository_profile` (or `profile`), and then run an
   ordinary incoming plan.
+- The same recovery applies when the engine commit and the conversion commit are both
+  on the remote before a machine fetched either: its old engine sees both at once and
+  refuses them together, so it never receives the new scripts through an incoming plan.
+  A rehearsal of this on native Windows (2027-01-01) ended with one incoming plan that
+  carried both commits, `UP_TO_DATE`, `NO_CHANGES` and no `.gemini` target on a machine
+  that kept `profile: claude-codex`.
+- In Git Bash on Windows, `git show REV:PATH` needs `MSYS_NO_PATHCONV=1`; without it the
+  argument is rewritten as a path list and the command fails. Write each script to a
+  temporary file and check that it is not empty before replacing the deployed one, so a
+  failed command cannot leave an empty engine behind.
 
 **What is not synchronized for `agy`.** Antigravity CLI settings, permissions, MCP
 configuration, sandbox state, sessions and credentials (`~/.gemini/antigravity-cli/**`,
@@ -372,6 +382,19 @@ rewrites them itself and they hold machine-local state, credentials and MCP defi
 that a rendered source cannot own. Pre-allowing the read-only sync commands (`status`,
 `check`, `doctor`, `plan`) is configured per machine in the Antigravity CLI's own
 permission settings, never through a synchronized file.
+
+**What was verified on a real machine.** On native Windows 11 (Git Bash engine,
+Antigravity CLI 1.6.7, 2027-01-01) a fresh `agy` session loaded `~/.gemini/GEMINI.md`
+and every synchronized skill, and ran the start checkpoint unprompted with
+`--agent agy`. The checkpoint itself could not run there: the CLI executes commands in
+Windows PowerShell inside its standard sandbox, where `python`, `git` and `chezmoi`
+start but the MSYS `sh` and `bash` exit 1 without output, and a file under
+`~/.config/ai-agent/bin/` cannot be opened (`Permission denied`). The engine is never
+reached, so it cannot answer `CHECK_SKIPPED`; the agent reports that the checkpoint
+could not run and continues, as the adapter and the skill instruct. On such a machine
+`agy` receives instructions and skills but does not probe the remote, and another
+agent has to be the writer. `agy` on macOS and Linux, `agy` as `writer`, and a second
+machine receiving the conversion have not been run.
 
 ## Incoming and outgoing behavior
 

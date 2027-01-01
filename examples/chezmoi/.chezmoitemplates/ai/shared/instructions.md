@@ -5,8 +5,8 @@
 In the first turn of every new session, before reading any project file or answering anything, even a short read-only question, run the two start checks through the dotfiles-sync skill or directly:
 
 ```sh
-sh ~/.config/ai-agent/bin/sync.sh status --config ~/.config/ai-agent/sync.local.json --agent <claude|codex>
-sh ~/.config/ai-agent/bin/sync.sh check --config ~/.config/ai-agent/sync.local.json --agent <claude|codex>
+sh ~/.config/ai-agent/bin/sync.sh status --config ~/.config/ai-agent/sync.local.json --agent <claude|codex|agy>
+sh ~/.config/ai-agent/bin/sync.sh check --config ~/.config/ai-agent/sync.local.json --agent <claude|codex|agy>
 ```
 
 A machine with neither `~/.config/ai-agent/sync.local.json` nor `~/.config/ai-agent/bin/sync.sh` is not brought up on v2 (native Windows, for example, cannot run the engine): skip all three checkpoints there without reporting an error or asking for parameters. If the engine is deployed but the parameter file is missing, the bring-up is incomplete: report that and ask the user.

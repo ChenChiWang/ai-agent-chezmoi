@@ -6,7 +6,7 @@
 放進一份 chezmoi source，同步到你的每一台機器，並讓 agent 自己在**開工與收工時安全地同步**：
 開工先拉最新、收工經你核准後才發布。macOS、Linux 與透過 WSL 的 Windows 可以完整同步；原生 Windows
 經 Git Bash 也可以完整同步（experimental），或只跟隨共用規則。見[平台](#平台)。
-Antigravity CLI（`agy`）支援為新增功能，尚未在實機上執行；不支援 Gemini CLI。
+Antigravity CLI（`agy`）支援為新增功能，只在一台原生 Windows 機器上執行過：它收得到指示與 skills，但無法執行同步檢查；不支援 Gemini CLI。
 
 ## 讓 agent 幫你上線（推薦）
 
@@ -124,8 +124,9 @@ agent 的指令。
 `claude-codex-agy`（若 repo 包含比本機部署更多的產品，可用 `repository_profile` 指定超集）；`plan_dir`
 必須在 source 之外，也不能在 `.claude`、`.codex`、`.agents`、`.gemini`、`.config/ai-agent` 之下；
 `remote` 用 `ssh://` 或 `git@host:path`。Codex 預設 sandbox 沒有網路也不能寫 HOME，所以 `check` 會回
-`CHECK_SKIPPED`，讓 Claude 當 writer 即可，不要為了同步放寬 sandbox。Antigravity CLI（`agy`）支援為
-新增功能，尚未在實機上執行；既有 source 啟用步驟見 [Enabling agy](./docs/sync-v2.md#enabling-agy)。
+`CHECK_SKIPPED`，讓 Claude 當 writer 即可，不要為了同步放寬 sandbox。Antigravity CLI（`agy`）在原生 Windows
+的 sandbox 內完全無法啟動引擎，只會回報檢查無法執行；已驗證的範圍與既有 source 的啟用步驟見
+[Enabling agy](./docs/sync-v2.md#enabling-agy)。
 
 ## 日常使用
 

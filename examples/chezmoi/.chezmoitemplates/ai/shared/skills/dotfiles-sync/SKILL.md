@@ -1,6 +1,6 @@
 ---
 name: dotfiles-sync
-description: Inspect, plan, and safely synchronize a migrated shared Claude Code and Codex chezmoi profile through the v2 engine. Use proactively before substantive work in a new session, when recording confirmed durable memory, and at task completion or an explicit end of work; also use for requested configuration status, incoming sync, or publication.
+description: Inspect, plan, and safely synchronize a migrated shared coding-agent chezmoi profile through the v2 engine. Use proactively before substantive work in a new session, when recording confirmed durable memory, and at task completion or an explicit end of work; also use for requested configuration status, incoming sync, or publication.
 ---
 
 # Shared configuration sync (v2)
@@ -23,14 +23,15 @@ public `setup/AGENT-SETUP.md`, where you write it with values the user confirmed
 `doctor --config FILE` is the read-only self-check after deployment. The file is
 machine-local, outside synchronization, and provides
 identity only: it is not authorization to apply or publish. `plan_dir` must be outside
-the source checkout and outside `.claude`, `.codex`, `.agents` and `.config/ai-agent`;
+the source checkout and outside `.claude`, `.codex`, `.agents`, `.gemini` and `.config/ai-agent`;
 `$HOME/.local/state/ai-agent/plans` is a suitable location. With `plan_dir`, `plan`
 creates a new file there and prints `PLAN_FILE` and `PLAN_ID`; `in`/`push` then need
 only `--config` and `--approve PLAN_ID`.
 
 ## Roles
 
-Pass `--agent claude` or `--agent codex` as the adapter for this product instructs.
+Pass `--agent claude`, `--agent codex` or `--agent agy` as the adapter for this product
+instructs.
 The parameter file's `writer` says which agents apply (`in`) and publish (`push`) on
 this machine: one name, a list, `any` or `none`. An agent outside that set receives
 `NOT_WRITER` (exit 77) for those commands and must report the pending work instead;
@@ -40,7 +41,7 @@ reviews results. Never edit `writer` yourself; it is the user's choice per machi
 When the file sets `auto_in` to true, an `in` executed with `--plan PLAN_FILE` and
 no `--approve` is applied automatically **only** if the plan changes nothing but the
 shared text sources (instructions, the text of skills that are already synchronized,
-the two adapters). Any change to scripts, wrappers, settings or metadata, and any added
+the adapters). Any change to scripts, wrappers, settings or metadata, and any added
 or removed skill, returns `PENDING_APPROVAL` (exit 77) and needs an explicit
 `--approve PLAN_ID` after review. `push` never has an automatic mode.
 
@@ -52,10 +53,16 @@ Do not create launchers, guardians, background services or lifecycle hooks for i
 The engine requires an already migrated v2 profile; installation and private
 migration are separate tasks. Choose `--profile claude` for Claude-only deployment,
 `--profile codex` for Codex-only deployment, or `--profile claude-codex` for both.
+Antigravity CLI is the product `agy`: the profiles `agy`, `claude-agy`, `codex-agy` and
+`claude-codex-agy` add it. A source gains a product only through the reviewed
+conversion (`migration plan --mode enable-codex` or `--mode enable-agy`), never by
+creating that product's files by hand.
 All profiles use the same shared skill sources. For a full dual repository deployed
 to a single-agent machine, also specify `--repository-profile claude-codex`; this
-scans the entire source/history without reading or deploying inactive targets. Never create Codex files to satisfy a Claude-only
-status check. The compatibility default is dual, so always supply the chosen profile.
+scans the entire source/history without reading or deploying inactive targets. In
+general `--repository-profile` names every product the repository serves and
+`--profile` the ones deployed on this machine. Never create another product's files to
+satisfy a status check. The compatibility default is dual, so always supply the chosen profile.
 Any existing writer lock, recovery journal or archived coordination marker
 (`BLOCKED_UNSUPPORTED_COORDINATION`) remains binding. Never remove protection to make
 this workflow run. Known concurrent configuration use requires deferring application;
@@ -86,8 +93,8 @@ scanned, so nothing secret or specific to one machine.
 To add `NAME`, create in the source:
 
 - `.chezmoitemplates/ai/shared/skills/NAME/SKILL.md`, the text itself;
-- `dot_claude/skills/NAME/SKILL.md.tmpl` and `dot_agents/skills/NAME/SKILL.md.tmpl`, one
-  per agent the repository serves. Do not write their content yourself. Take it from the
+- `dot_claude/skills/NAME/SKILL.md.tmpl`, `dot_agents/skills/NAME/SKILL.md.tmpl` (Codex)
+  and `dot_gemini/skills/NAME/SKILL.md.tmpl` (agy), one per agent the repository serves. Do not write their content yourself. Take it from the
   engine, once per wrapper path:
   `python3 "${AI_AGENT_HOME:-$HOME/.config/ai-agent}/bin/scan-secrets.py" --wrapper dot_claude/skills/NAME/SKILL.md.tmpl`
 
@@ -121,7 +128,11 @@ The remote is probed once per local day per machine: `CHECKED_TODAY` repeats the
 earlier result and needs no further action at start; use `--force` only when the
 user asks for a fresh probe or at the finish checkpoint.
 `CHECK_SKIPPED` means the sandbox has no network: report remote freshness as
-unknown and continue; do not request sandbox escalation for it. If inspection
+unknown and continue; do not request sandbox escalation for it. If the execution
+environment refuses to start the command at all (the shell does not run, or the engine
+files cannot be read), treat it like `CHECK_SKIPPED`: say in one line that the
+checkpoint could not run and that remote freshness is unknown, then continue. Do not
+retry another way and do not request sandbox escalation for it. If inspection
 permission itself is missing, request exactly that. On `UP_TO_DATE`, begin work without any write or empty
 commit. On `BEHIND`, create an incoming plan, review its actual content and
 identities, then execute `in` under `auto_in` or existing explicit authorization;

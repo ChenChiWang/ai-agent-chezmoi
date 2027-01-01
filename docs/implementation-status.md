@@ -3,10 +3,28 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-01 — `agy` on a real machine, and the agent text
+
+Tracking issue #50 (phases 3 and 4).
+
+- **Phase 4 — real machine**: one native Windows 11 machine published the new engine,
+  ran `enable-agy` to `claude-codex-agy` and published the conversion. A fresh `agy`
+  session loaded the instructions and every skill and started the checkpoint with
+  `--agent agy`; the checkpoint cannot run inside the CLI's sandbox there (no MSYS
+  shell, no read access to the engine directory). A rehearsal of an old-engine machine
+  that finds both commits on the remote confirmed the refusal and the recovery. Details
+  and what was not run: "Enabling agy" in [sync-v2.md](sync-v2.md#enabling-agy).
+- **Phase 3 — agent text**: `SKILL.md` names `--agent agy`, the `agy` profiles, the
+  `dot_gemini` wrapper and `.gemini` as a region `plan_dir` must avoid, says that a
+  product is added only by the reviewed conversion, and tells an agent whose
+  environment cannot start the command to report that in one line and continue. The
+  shared instructions list `agy` as an `--agent` value. `setup/AGENT-SETUP.md` states
+  that bring-up does not set up `agy`.
+
 ## 2027-01-01 — Antigravity CLI (`agy`) engine support, reference overlay and `enable-agy` conversion
 
-Tracking issue #50 (phases 1 and 2). Antigravity CLI (`agy`) support is fixture-tested
-only and has not run on a real machine yet.
+Tracking issue #50 (phases 1 and 2). At the time of these two phases `agy` support was
+fixture-tested only; the entry above records the first real machine.
 
 - **Phase 1 — engine and profiles**: `scan-secrets.py` and `sync-write.py` now map `agy`
   as a third product (`adapters/agy.md`, `dot_gemini/GEMINI.md.tmpl`,

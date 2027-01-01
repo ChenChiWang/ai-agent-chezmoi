@@ -242,6 +242,14 @@ From this public repository, `sh tests/session-acceptance.sh claude` and
 start checkpoint runs before any project read. The cross-machine round trip in
 `docs/new-machine.md` section 6 is the full end-to-end test.
 
+## Adding Antigravity CLI later
+
+This bring-up is run by Claude Code or Codex and does not set up Antigravity CLI
+(`agy`). Do not choose a profile that contains `agy` here and do not create `.gemini`
+files. When the user wants `agy` afterwards, follow "Enabling agy" in
+`docs/sync-v2.md`: it is a reviewed conversion of the source, and every other machine
+that syncs the repository has to be prepared first.
+
 ## Final report
 
 List every step with its outcome, the exact lines from preflight and doctor, the
