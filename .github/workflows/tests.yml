@@ -9,9 +9,10 @@ on:
 permissions:
   contents: read
 
+# 同一個 PR 的新 push 取代執行中的 run；main 上每個 commit 的 run 都跑完，不互相取消。
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   posix:
