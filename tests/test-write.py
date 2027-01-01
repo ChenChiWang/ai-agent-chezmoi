@@ -464,6 +464,30 @@ sys.exit(10 if secret else 0)
         self.assertEqual(caught.exception.code, 71)
         self.assertEqual(self.git(self.remote, 'rev-parse', 'main'), remote)
 
+    def test_concurrent_edit_during_backup_preserved(self):
+        self.incoming()
+        module, engine = self.engine_instance()
+        engine.build()
+        original = module.atomic
+        target = self.src / REL
+        edited = target.read_bytes() + b'concurrent edit\n'
+        before = self.state()
+
+        def inject(path, value):
+            if path.name == 'old-0':
+                target.write_bytes(edited)
+            return original(path, value)
+
+        with patch.object(module, 'atomic', side_effect=inject):
+            with self.assertRaises(module.Block) as caught:
+                engine.execute()
+        self.assertEqual(caught.exception.code, 68)
+        after = self.state()
+        for key, value in before.items():
+            self.assertEqual(after[key], (edited, value[1]) if key.endswith('/' + REL) else value, key)
+        self.assertFalse((engine.gd / 'ai-agent-sync-transaction').exists())
+        self.assertFalse((engine.gd / 'index.lock').exists())
+
     def test_concurrent_source_edit_before_transaction(self):
         self.edit()
         module, engine = self.engine_instance('push')
@@ -1793,6 +1817,46 @@ sys.exit(10 if secret else 0)
         self.assertEqual(self.git(self.src, 'status', '--porcelain'), '')
         for target in self.skill_targets(self.SKILL):
             self.assertEqual(target.read_bytes(), bodies[0])
+        self.assertIn('NO_CHANGES', self.skill_status())
+
+    def test_push_replaces_skill_at_limit(self):
+        existing = len(API.source_skills(self.src, 'claude-codex'))
+        for index in range(API.SKILL_LIMIT - existing):
+            self.add_skill(self.src, 'sample-%02d' % index)
+        self.git(self.src, 'add', '.')
+        self.git(self.src, 'commit', '-qm', 'fixture at limit')
+        self.git(self.src, 'push', str(self.remote), 'main')
+        self.apply()
+        self.remove_skill(self.src, 'sample-00')
+        self.add_skill(self.src)
+        output = self.replan()
+        self.assertIn('SKILL_REMOVED: sample-00', output)
+        self.assertIn('SKILL_ADDED: ' + self.SKILL, output)
+        self.execute()
+        self.assertFalse(any(p.exists() for p in self.skill_targets('sample-00')))
+        self.assertTrue(all(p.is_file() for p in self.skill_targets(self.SKILL)))
+        self.assertEqual(self.git(self.src, 'rev-parse', 'HEAD'), self.git(self.remote, 'rev-parse', 'main'))
+
+    def test_push_already_committed_skill_removal(self):
+        self.remove_skill(self.src, 'sample-alpha')
+        self.git(self.src, 'add', '-A')
+        self.git(self.src, 'commit', '-qm', 'fixture remove')
+        head = self.git(self.src, 'rev-parse', 'HEAD')
+        first, second = self.skill_targets('sample-alpha')
+        saved = first.read_bytes()
+        first.write_text('user edit')
+        before = self.state()
+        self.assertIn('DRIFT', self.replan(expected=2))
+        self.assertEqual(before, self.state())
+        first.write_bytes(saved)
+        second.unlink()
+        output = self.replan()
+        self.assertIn('SKILL_REMOVED: sample-alpha', output)
+        self.assertIn('TARGET: .claude/skills/sample-alpha/SKILL.md removed', output)
+        self.execute()
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+        self.assertEqual(head, self.git(self.remote, 'rev-parse', 'main'))
         self.assertIn('NO_CHANGES', self.skill_status())
 
     def test_skill_removed_locally_and_remotely(self):
