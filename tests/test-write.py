@@ -1106,6 +1106,23 @@ sys.exit(10 if secret else 0)
             with self.assertRaises(module.Block):
                 engine.remote_url(bad)
 
+    def test_remote_identity_and_git_environment_have_one_definition(self):
+        # check 的快取用 remote_identity 比對，plan 記錄的是 Engine.remote_url：兩者必須是同一個正規化（#61）
+        module, engine = self.engine_instance()
+        for value in ('git@github.com:user/repo.git', 'ssh://git@github.com/user/repo.git',
+                      'ssh://git@example.test:2222/user/repo.git', 'https://example.test/user/repo.git',
+                      str(self.remote)):
+            with self.subTest(value=value):
+                self.assertEqual(module.remote_identity(value), module.digest(engine.remote_url(value).encode()))
+        # 隔離的 Git 環境只有一份：唯讀的呼叫多一個 GIT_OPTIONAL_LOCKS，其餘與引擎自己的環境相同
+        pinned = dict(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_NO_REPLACE_OBJECTS='1',
+                      GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0', GIT_TERMINAL_PROMPT='0')
+        base = module.git_environment(self.home, 'PATH-VALUE')
+        self.assertEqual(base, dict(API.child_environment(self.home, 'PATH-VALUE'), **pinned))
+        self.assertEqual(module.git_environment(self.home, 'PATH-VALUE', read_only=True),
+                         dict(base, GIT_OPTIONAL_LOCKS='0'))
+        self.assertEqual(engine.env, module.git_environment(engine.tmp / 'home', os.environ.get('PATH', os.defpath)))
+
     def test_message_and_identity_taken_from_plan(self):
         config = self.write_config()
         self.edit()

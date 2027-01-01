@@ -235,6 +235,24 @@ def layout(args, legacy=False):
         raise Block(65, 'INVALID_LAYOUT') from None
 
 
+def git_environment(home, path, read_only=False):
+    """Git 子程序的隔離環境：獨立的家目錄，不讀系統與使用者設定，不套用 replace 物件，不 lazy fetch，
+    不允許任何傳輸協定，也不提示。read_only 另外關掉 optional locks，給只讀取 source 的呼叫用。"""
+    env = dict(api.child_environment(home, path), GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
+               GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0', GIT_TERMINAL_PROMPT='0')
+    if read_only:
+        env['GIT_OPTIONAL_LOCKS'] = '0'
+    return env
+
+
+def ssh_url(value):
+    """Git 的 scp 型式 user@host:path 視為 ssh://user@host/path；其他值原樣回傳。
+    plan、check 的快取與 doctor 都用這個結果，三者才會一致。"""
+    scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
+    return 'ssh://%s@%s/%s' % scp.groups() if scp and '://' not in value else value
+
+
 def read(path, missing=False, expected=0o644):
     safe(path)
     if missing and not path.exists():
@@ -370,10 +388,7 @@ class Engine:
         # Refuse indirection/special repositories before invoking Git against them.
         for name in ('shallow', 'commondir', 'objects/info/alternates', 'info/grafts'):
             need(not (self.gd / name).exists(), 'UNSUPPORTED_REPOSITORY')
-        self.env = dict(api.child_environment(tmp / 'home', os.environ.get('PATH', os.defpath)),
-                        GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
-                        GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
-                        GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0', GIT_TERMINAL_PROMPT='0')
+        self.env = git_environment(tmp / 'home', os.environ.get('PATH', os.defpath))
         (tmp / 'home').mkdir()
         self.iso = tmp / 'git'
         self.call(['git', '--no-lazy-fetch', 'init', '--bare', '--template=', str(self.iso)])
@@ -448,10 +463,8 @@ class Engine:
                  'INVALID_REMOTE')
             return str(p)
         need(' ' not in value, 'INVALID_REMOTE')
-        # Git 的 scp 型式 user@host:path 視為 ssh://user@host/path；plan 記錄正規化後的 URL。
-        scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
-        if scp and '://' not in value:
-            value = 'ssh://%s@%s/%s' % scp.groups()
+        # plan 記錄正規化後的 URL。
+        value = ssh_url(value)
         u = urlsplit(value)
         need(u.scheme in ('https', 'ssh') and u.hostname and u.path.startswith('/')
              and not u.password and not u.query and not u.fragment, 'INVALID_REMOTE')
@@ -1036,10 +1049,7 @@ def validate_plan_dir(raw_path, source, destination):
 
 def local_head(src):
     """離線讀取目前 HEAD commit OID；無法讀取時回傳 None，交由後續 Engine 診斷。"""
-    env = dict(api.child_environment(api.temporary_root(), os.environ.get('PATH', os.defpath)),
-               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_OPTIONAL_LOCKS='0',
-               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
-               GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0', GIT_TERMINAL_PROMPT='0')
+    env = git_environment(api.temporary_root(), os.environ.get('PATH', os.defpath), read_only=True)
     try:
         run = subprocess.run(['git', '--no-lazy-fetch', '-c', 'core.hooksPath=/dev/null',
                               '-c', 'core.fsmonitor=false', '-C', str(src),
@@ -1055,11 +1065,7 @@ def local_head(src):
 
 def remote_identity(value):
     """與 Engine.remote_url 一致的正規化遠端識別雜湊（不要求本機路徑已存在，供 check 快取比對用）。"""
-    if api.absolute_path(value):
-        normalized_value = str(Path(value).resolve())
-    else:
-        scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
-        normalized_value = 'ssh://%s@%s/%s' % scp.groups() if scp and '://' not in value else value
+    normalized_value = str(Path(value).resolve()) if api.absolute_path(value) else ssh_url(value)
     return digest(normalized_value.encode())
 
 
@@ -1293,15 +1299,8 @@ class Status:
             return 1, b''
         return run.returncode, run.stdout
 
-    def skill_paths(self, profile, kind):
-        """這份 source 自己的 skill 集合所對應的 source 或 target 路徑；sh 版的 schema --schema。"""
-        try:
-            return api.mapping(profile, api.source_skills(self.src, profile))[kind == 'target']
-        except (ValueError, OSError, api.ScanError):
-            raise Block(65, 'INVALID_PROFILE') from None
-
     def retired(self, head_paths, profile, kind):
-        """HEAD 有、工作目錄已經沒有的 skill 的路徑；sh 版的 schema --retired。"""
+        """HEAD 有、工作目錄已經沒有的 skill 的路徑。"""
         try:
             present = api.source_skills(self.src, profile)
             gone = tuple(s for s in api.skills_in(head_paths, profile) if s not in present)
@@ -1314,10 +1313,7 @@ class Status:
         for name in ('home', 'source', 'render', 'scan', 'cache'):
             (work / name).mkdir()
         (work / 'config.toml').write_bytes(b'')
-        self.git_env = dict(api.child_environment(work / 'home', self.tool_path),
-                            GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_OPTIONAL_LOCKS='0',
-                            GIT_NO_REPLACE_OBJECTS='1', GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1',
-                            GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0')
+        self.git_env = git_environment(work / 'home', self.tool_path, read_only=True)
         # 沒有這個旗標的 Git 在讀任何物件之前就拒絕；旗標加環境一起禁止 lazy fetch 與所有傳輸
         need(self.git('--version')[0] == 0, 'MISSING_DEPENDENCY: Git with --no-lazy-fetch support required', 69)
         rc, out = self.git('rev-parse', '--show-toplevel')
@@ -1602,11 +1598,7 @@ def doctor(args):
                             api.make_private(home)
                         except OSError:
                             return None, '', ''
-                        git_env = dict(api.child_environment(home, os.environ.get('PATH', os.defpath)),
-                                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
-                                       GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1',
-                                       GIT_TERMINAL_PROMPT='0', GIT_NO_LAZY_FETCH='1',
-                                       GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0')
+                        git_env = git_environment(home, os.environ.get('PATH', os.defpath), read_only=True)
                     return run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
                                 '-C', str(src), '--no-lazy-fetch', *git_args], env=git_env)
 
@@ -1700,8 +1692,7 @@ def doctor(args):
         if api.absolute_path(value):
             report('OK', 'remote', 'local path ' + value)
         else:
-            scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
-            u = urlsplit('ssh://%s@%s/%s' % scp.groups() if scp and '://' not in value else value)
+            u = urlsplit(ssh_url(value))
             try:
                 port = u.port
             except ValueError:
