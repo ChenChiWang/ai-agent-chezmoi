@@ -40,7 +40,7 @@ the offline `status`, to the sibling `sync-write.py` (since 2026-10-09, #35; the
 recorded output of `status` is in `tests/golden/status/`). Python 3.9+ standard-library
 facilities provide structured snapshots, shared locks, isolated Git indexes,
 atomic file replacement and recovery records. There is one shared engine for
-both agents, and no new runtime Python package dependency.
+every supported agent, and no new runtime Python package dependency.
 
 Profiles select a closed mapping: `claude` has 21 source files / 9 targets;
 `claude-codex` has 24 / 11. Always pass `--profile claude` for a Claude-only stage;
@@ -242,14 +242,15 @@ the shared skill directory. `apply`, `verify` and `rollback` read it from the ap
 - History is checked per commit against the sets before and after that commit, so a range
   may add a skill in one commit and remove it in a later one.
 
-**Adding** a skill: create the three files in the source and build a push plan. The plan
+**Adding** a skill: create its files in the source (the shared `SKILL.md` and one wrapper
+for every product the repository serves) and build a push plan. The plan
 prints `SKILL_ADDED: <name>`, the new sources as `before=absent` and the new outputs as
 `created`. A target that already exists with exactly the rendered content is adopted
 without a write. A target that exists with other content returns
 `BLOCKED_TARGET_COLLISION` (exit 66) and is left as it is: move it away or make it match,
 then plan again.
 
-**Removing** a skill: delete its three files from the source and build a push plan. The
+**Removing** a skill: delete the same files from the source and build a push plan. The
 plan prints `SKILL_REMOVED: <name>`, the sources as `after=absent` and the outputs as
 `removed`. An output is removed only when it still has the content of the last render; an
 edited one returns `DRIFT` and stays. On the machine that makes the removal an output that
