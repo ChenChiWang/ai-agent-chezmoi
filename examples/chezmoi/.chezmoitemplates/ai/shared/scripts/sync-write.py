@@ -460,7 +460,17 @@ class Engine:
         return self.git('rev-parse', 'refs/heads/incoming^{commit}').decode().strip()
 
     def ancestor(self, a, b):
-        return self.git('merge-base', a, b).decode().strip() == a
+        try:
+            p = subprocess.run(['git', '--no-lazy-fetch', '--git-dir=' + str(self.iso),
+                                'merge-base', '--is-ancestor', a, b],
+                               env=self.env, cwd=self.tmp, capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise Block(71, 'PREPARATION_TIMEOUT') from None
+        except FileNotFoundError:
+            raise Block(69, 'MISSING_DEPENDENCY') from None
+        if p.returncode in (0, 1):
+            return p.returncode == 0
+        raise Block(70, 'GIT_ERROR')
 
     def tree(self, commit):
         entries = {}
@@ -969,6 +979,54 @@ def external(path, source, destination):
             and not any(api.overlaps(path, destination / region) for region in api.TARGET_REGIONS))
 
 
+def canonical_path(path):
+    """展開已存在上層的目錄別名（如 macOS /tmp），保留尚未建立的尾段。"""
+    tail = []
+    current = Path(path)
+    while not current.exists() and not api.is_redirected(current) and current != current.parent:
+        tail.append(current.name)
+        current = current.parent
+    return current.resolve().joinpath(*reversed(tail))
+
+
+def validate_plan_dir(raw_path, source, destination):
+    """確認 plan_dir 不是重導向，且位在 source 與所有部署區之外；回傳正規化後的路徑。"""
+    plan_dir = Path(raw_path)
+    need(not api.is_redirected(plan_dir), 'BLOCKED_SYMLINK')
+    resolved = canonical_path(plan_dir)
+    need(external(resolved, source, destination), 'INVALID_PLAN_PATH')
+    return resolved
+
+
+def local_head(src):
+    """離線讀取目前 HEAD commit OID；無法讀取時回傳 None，交由後續 Engine 診斷。"""
+    env = dict(api.child_environment(api.temporary_root(), os.environ.get('PATH', os.defpath)),
+               GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
+               GIT_ALLOW_PROTOCOL='', GIT_PROTOCOL_FROM_USER='0', GIT_TERMINAL_PROMPT='0')
+    try:
+        run = subprocess.run(['git', '--no-lazy-fetch', '-c', 'core.hooksPath=/dev/null',
+                              '-c', 'core.fsmonitor=false', '-C', str(src),
+                              'rev-parse', '--verify', 'HEAD^{commit}'],
+                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if run.returncode != 0:
+        return None
+    oid = run.stdout.decode(errors='replace').strip()
+    return oid if re.fullmatch('[0-9a-f]{40}', oid) else None
+
+
+def remote_identity(value):
+    """與 Engine.remote_url 一致的正規化遠端識別雜湊（不要求本機路徑已存在，供 check 快取比對用）。"""
+    if api.absolute_path(value):
+        normalized_value = str(Path(value).resolve())
+    else:
+        scp = re.fullmatch(r'([A-Za-z0-9._-]+)@([A-Za-z0-9.-]+):([^/:][^:]*)', value)
+        normalized_value = 'ssh://%s@%s/%s' % scp.groups() if scp and '://' not in value else value
+    return digest(normalized_value.encode())
+
+
 def configure(a):
     """Fill options the caller left unset from the reviewed local configuration file."""
     if not a.config:
@@ -993,7 +1051,7 @@ def resolve_plan(a, values):
     """Without --plan, a new plan file is created in plan_dir or an approved one is located by ID."""
     if a.plan or 'plan_dir' not in values:
         return
-    plan_dir = Path(values['plan_dir'])
+    plan_dir = validate_plan_dir(values['plan_dir'], Path(a.source).resolve(), Path(a.destination).resolve())
     if a.command == 'plan':
         plan_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         api.make_private(plan_dir)
@@ -1001,7 +1059,6 @@ def resolve_plan(a, values):
         a.plan = str(plan_dir / ('sync-plan-%s-%s-%s.json' % (a.operation, stamp, secrets.token_hex(4))))
         return
     need(plan_dir.is_dir(), 'PLAN_NOT_FOUND', 66)
-    plan_dir = plan_dir.resolve()
     for candidate in sorted(plan_dir.glob('sync-plan-*.json'))[:1000]:
         if api.is_redirected(candidate):
             continue
@@ -1063,10 +1120,10 @@ def arguments():
     a.auto = (a.command == 'in' and not a.approve and values.get('auto_in') is True and bool(a.plan))
     need(a.command == 'plan' or a.auto or (a.approve and re.fullmatch('[0-9a-f]{64}', a.approve)),
          'USAGE: --approve PLAN_ID required', 64)
-    resolve_plan(a, values)
-    need(a.plan, 'USAGE: --plan or configured plan_dir required', 64)
     for value in (a.source, a.destination, a.plan, a.scanner, a.baseline):
         need(not value or Path(value).is_absolute(), 'USAGE: absolute paths required', 64)
+    resolve_plan(a, values)
+    need(a.plan, 'USAGE: --plan or configured plan_dir required', 64)
     return a
 
 
@@ -1455,7 +1512,14 @@ def doctor(args):
         report('OK', 'config', 'valid; writer=%s auto_in=%s profile=%s' % (values.get('writer', 'any'), values.get('auto_in', False), args.profile))
         if 'plan_dir' in values:
             plan_dir = Path(values['plan_dir'])
-            if plan_dir.is_dir() and os.access(plan_dir, os.W_OK):
+            if api.is_redirected(plan_dir):
+                report('FAIL', 'plan_dir', str(plan_dir) + ' is a symlink or reparse point',
+                       'choose a real directory outside the source and deployment regions')
+            elif (args.source and args.destination
+                  and not external(canonical_path(plan_dir), Path(args.source).resolve(), Path(args.destination).resolve())):
+                report('FAIL', 'plan_dir', str(plan_dir) + ' is inside the source or a deployment region',
+                       'choose a directory outside the source and .claude/.codex/.agents/.gemini/.config/ai-agent')
+            elif plan_dir.is_dir() and os.access(plan_dir, os.W_OK):
                 ok, detail, fix = api.private_directory_report(plan_dir)
                 report('OK' if ok else 'WARN', 'plan_dir', str(plan_dir) + detail, fix)
             else:
@@ -1560,9 +1624,14 @@ def doctor(args):
         report('OK' if not loose else 'WARN', 'permissions',
                'no deployed file is group/other writable' if not loose else '%d group/other writable: %s' % (len(loose), ', '.join(loose[:3]) + (' ...' if len(loose) > 3 else '')),
                '' if not loose else 'set the chezmoi umask, then chezmoi apply (or approve the next in/push plan)')
-        for name, label in (('ai-agent-sync.lock', 'writer lock'), ('ai-agent-sync-transaction', 'recovery journal'), ('index.lock', 'git index lock')):
-            if (src / '.git' / name).exists():
+        for name, label in (('ai-agent-sync.lock', 'writer lock'), ('ai-agent-sync-transaction', 'recovery journal'),
+                            ('ai-agent-migration-transaction', 'migration recovery journal'), ('index.lock', 'git index lock')):
+            if (src / '.git' / name).exists() or api.is_redirected(src / '.git' / name):
                 report('WARN', 'source_state', label + ' present', 'inspect before any write; never delete blindly')
+        for marker in COORDINATION_MARKERS:
+            if (src / '.git' / marker).exists() or api.is_redirected(src / '.git' / marker):
+                report('WARN', 'source_state', 'archived coordination marker ' + marker + ' present',
+                       'inspect manually; engine refuses operations while present')
         engine = dst / '.config/ai-agent/bin/sync-write.py'
         if engine.is_file():
             same = digest(engine.read_bytes()) == digest(Path(__file__).read_bytes())
@@ -1570,7 +1639,7 @@ def doctor(args):
         if 'claude' in api.products_of(args.profile):
             settings = dst / '.claude/settings.json'
             try:
-                allow = json.loads(settings.read_text()).get('permissions', {}).get('allow', [])
+                allow = json.loads(settings.read_text(encoding='utf-8')).get('permissions', {}).get('allow', [])
                 # 只預先允許唯讀的子指令；in/push 要經過 Claude Code 的權限確認，不能被 :* 一併放行
                 prefix = 'Bash(sh ~/.config/ai-agent/bin/sync.sh'
                 broad = [r for r in allow if r in (prefix + ':*)', prefix + ' in:*)', prefix + ' push:*)')]
@@ -1597,7 +1666,6 @@ def doctor(args):
                 known = Path(os.path.expanduser('~/.ssh/known_hosts'))
                 rc, _, _ = run(['ssh-keygen', '-F', u.hostname, '-f', str(known)])
                 report('OK' if rc == 0 else 'FAIL', 'known_hosts', u.hostname + (' present' if rc == 0 else ' missing'), '' if rc == 0 else 'verify the published host fingerprints, then ssh-keyscan %s >> ~/.ssh/known_hosts' % u.hostname)
-                import shlex
                 rc, out, err = run(['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=yes',
                                     '-o', 'UpdateHostKeys=no', '-o', 'UserKnownHostsFile=' + str(known), '-T', '%s@%s' % (u.username or 'git', u.hostname)], timeout=20)
                 text = (out + err)
@@ -1619,22 +1687,33 @@ def doctor(args):
 def check(args):
     """Remote freshness only: fetch into quarantine and compare, without scanning or writing a plan."""
     values = args.config_values
-    state_file = Path(values['plan_dir']) / 'last-check.json' if 'plan_dir' in values else None
+    src, dst = Path(args.source).resolve(), Path(args.destination).resolve()
+    plan_dir = validate_plan_dir(values['plan_dir'], src, dst) if 'plan_dir' in values else None
+    state_file = plan_dir / 'last-check.json' if plan_dir is not None else None
     if state_file is not None and not args.force and state_file.parent.is_dir():
-        previous = read(state_file.parent.resolve() / state_file.name, missing=True)
+        previous = read(state_file, missing=True)
         if previous is not None:
             record = json.loads(previous[0])
-            if (type(record) is dict and type(record.get('checked')) is int and type(record.get('result')) is str
-                    and time.strftime('%Y-%m-%d', time.localtime(record['checked'])) == time.strftime('%Y-%m-%d')):
-                print('CHECKED_TODAY: ' + time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(record['checked'])))
-                print('REMOTE: ' + record['result'] + ' (previous result; use --force to refresh)')
-                return 0
-            if os.environ.get('CODEX_SANDBOX_NETWORK_DISABLED') == '1' and type(record.get('checked')) is int and type(record.get('result')) is str:
-                # 沙箱內無網路：不嘗試連線，回報上次（非今日）的結果與日期供參考。
-                print('CHECK_SKIPPED: sandbox network disabled; remote freshness unknown')
-                print('REMOTE: ' + record['result'] + ' (previous result from '
-                      + time.strftime('%Y-%m-%d', time.localtime(record['checked'])) + ')')
-                return 0
+            if type(record) is dict and type(record.get('checked')) is int and type(record.get('result')) is str:
+                same_day = time.strftime('%Y-%m-%d', time.localtime(record['checked'])) == time.strftime('%Y-%m-%d')
+                # 本地 HEAD、分支或遠端改變時，舊快取已不再代表目前狀態，不能繼續當今日結果回報。
+                current_head = local_head(src)
+                current_remote = remote_identity(args.remote)
+                matches_state = (
+                    ('head' not in record or record.get('head') == current_head)
+                    and ('branch' not in record or record.get('branch') == args.branch)
+                    and ('remote_id' not in record or record.get('remote_id') == current_remote)
+                )
+                if same_day and matches_state:
+                    print('CHECKED_TODAY: ' + time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(record['checked'])))
+                    print('REMOTE: ' + record['result'] + ' (previous result; use --force to refresh)')
+                    return 0
+                if os.environ.get('CODEX_SANDBOX_NETWORK_DISABLED') == '1' and matches_state:
+                    # 沙箱內無網路：不嘗試連線，回報上次（非今日）的結果與日期供參考。
+                    print('CHECK_SKIPPED: sandbox network disabled; remote freshness unknown')
+                    print('REMOTE: ' + record['result'] + ' (previous result from '
+                          + time.strftime('%Y-%m-%d', time.localtime(record['checked'])) + ')')
+                    return 0
     if os.environ.get('CODEX_SANDBOX_NETWORK_DISABLED') == '1':
         print('CHECK_SKIPPED: sandbox network disabled; remote freshness unknown')
         return 0
@@ -1660,9 +1739,9 @@ def check(args):
     if state_file is not None:
         state_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         api.make_private(state_file.parent)
-        target = state_file.parent.resolve() / state_file.name
-        atomic(target, (encoded(dict(checked=int(time.time()), head=engine.head, remote_head=remote_head,
-                                     result=result)), 0o600))
+        atomic(state_file, (encoded(dict(checked=int(time.time()), head=engine.head, remote_head=remote_head,
+                                         branch=args.branch, remote_id=digest(engine.remote.encode()),
+                                         result=result)), 0o600))
     return 0
 
 
