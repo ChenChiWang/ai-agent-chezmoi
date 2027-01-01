@@ -3,6 +3,22 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-01 — unused code removed, two duplicated rules merged
+
+Tracking issue #61. No behaviour changes; with the template's content, console output,
+plan documents and `status` output are unchanged.
+
+- **Removed**: `Status.skill_paths()` in `sync-write.py`, and four command-line entries
+  of `scan-secrets.py` that only the shell `status` used before it moved into Python
+  (#35): `--validate-layout`, `--schema`, `--retired` and `--validate-shared`. Nothing
+  in the engine, `setup/`, the tests or the documents called them. `--wrapper`,
+  `--make-private`, `--config` and `--display-report` stay.
+- **One definition each**: the conversion of an scp-style remote to `ssh://` was written
+  three times (`Engine.remote_url`, `remote_identity`, `doctor`) and is now `ssh_url()`;
+  the isolated environment for Git child processes was written four times (`Engine`,
+  `local_head`, `Status`, `doctor`) and is now `git_environment()`. A test pins that
+  the cache identity of `check` and the remote recorded in a plan agree.
+
 ## 2027-01-01 — five engine edge cases from a review
 
 Tracking issue #59. Found by reading `main` at `21da077`; each has a test that fails
