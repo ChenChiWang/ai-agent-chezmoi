@@ -834,12 +834,6 @@ def scan(snapshot):
 def main():
     os.umask(0o077)
     utf8_console()
-    if len(sys.argv) in (5, 6) and sys.argv[1] == '--validate-layout':
-        try:
-            validate_layout(sys.argv[2], sys.argv[3], sys.argv[4], source_profile=sys.argv[5] if len(sys.argv) == 6 else None)
-        except (ValueError, OSError):
-            return 65
-        return 0
     if len(sys.argv) == 4 and sys.argv[1] == '--config':
         # 供 shell 入口讀取單一欄位；無此欄位輸出空字串，無效檔案回傳 78。
         try:
@@ -849,24 +843,6 @@ def main():
         value = doc.get(sys.argv[3])
         if value is not None:
             print('true' if value is True else 'false' if value is False else ','.join(value) if type(value) is list else value)
-        return 0
-    if len(sys.argv) in (4, 5) and sys.argv[1] in ('--schema', '--retired'):
-        # 給了 source 根目錄就用它自己的 skill 集合。--retired 從 stdin 讀 HEAD 的路徑，
-        # 只列出 HEAD 有、工作目錄已經沒有的 skill 的路徑。
-        require(sys.argv[3] in ('source', 'target'))
-        try:
-            skills = source_skills(sys.argv[4], sys.argv[2]) if len(sys.argv) == 5 else SKILLS
-            if sys.argv[1] == '--retired':
-                require(len(sys.argv) == 5)
-                head = skills_in(sys.stdin.read().splitlines(), sys.argv[2])
-                skills = tuple(s for s in head if s not in skills)
-            paths = mapping(sys.argv[2], skills)[sys.argv[3] == 'target']
-        except (ValueError, OSError):
-            return 65
-        if sys.argv[1] == '--retired':
-            paths = [p for p in paths if skill_of(p)]
-        if paths:
-            print('\n'.join(paths))
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == '--make-private':
         # 上線用：把參數檔或 plan_dir 設成只有自己能存取（#15 W5）；路徑要存在、絕對、不是重導向
@@ -878,9 +854,6 @@ def main():
             print('FAIL: ' + str(target) + ' could not be made private; check its owner and ACL')
             return 70
         print('OK: ' + str(target) + ' is private')
-        return 0
-    if len(sys.argv) == 3 and sys.argv[1] == '--validate-shared':
-        decode_shared(Path(sys.argv[2]).read_bytes())
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == '--wrapper':
         sys.stdout.buffer.write(wrapper(sys.argv[2]))
