@@ -1164,9 +1164,7 @@ sys.exit(10 if secret else 0)
         self.raw(['in', '--config', config, '--agent', 'codex', '--approve', plan_id])
         for bad in (['claude', 'claude'], ['gemini'], [], 'all'):
             self.raw(['status', '--config', self.write_config(writer=bad)], expected=78)
-        self.assertEqual(subprocess.run(['python3', str(ENGINE.with_name('scan-secrets.py')), '--config',
-                                         str(self.write_config(writer=['claude', 'codex'])), 'writer'],
-                                        capture_output=True).stdout.strip(), b'claude,codex')
+        self.assertEqual(API.load_config(str(self.write_config(writer=['claude', 'codex'])))['writer'], ['claude', 'codex'])
 
     # ---- 第三個產品 agy（#50 第一階段）：角色、profile 子集檢查與完整 push/in 迴圈 ----
 

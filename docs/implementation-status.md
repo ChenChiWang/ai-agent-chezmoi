@@ -12,7 +12,10 @@ plan documents and `status` output are unchanged.
   of `scan-secrets.py` that only the shell `status` used before it moved into Python
   (#35): `--validate-layout`, `--schema`, `--retired` and `--validate-shared`. Nothing
   in the engine, `setup/`, the tests or the documents called them. `--wrapper`,
-  `--make-private`, `--config` and `--display-report` stay.
+  `--make-private` and `--display-report` stay.
+- **`--config` removed afterwards**: it printed one field of the parameter file for the
+  shell entry, which no longer reads it. One test called it; that assertion now checks
+  `load_config` directly.
 - **One definition each**: the conversion of an scp-style remote to `ssh://` was written
   three times (`Engine.remote_url`, `remote_identity`, `doctor`) and is now `ssh_url()`;
   the isolated environment for Git child processes was written four times (`Engine`,
