@@ -10,6 +10,7 @@ from unittest.mock import patch
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -155,6 +156,33 @@ sys.exit(10 if secret else 0)
         self.git(other, 'commit', '-qm', 'fixture incoming')
         self.git(other, 'push', str(self.remote), 'main')
         return other
+
+    @unittest.skipIf(WINDOWS, 'a shell script named git is not found by CreateProcess on Windows')
+    def test_history_reads_each_tree_and_blob_once(self):
+        # 走歷史時，同一個 commit 的樹與同一個 blob 在一次執行裡只向 Git 讀一次（#68）
+        config = self.write_config()
+        for number in range(3):
+            self.incoming('\nIncoming edit %d.\n' % number)
+        calls = self.root / 'git-calls'
+        bindir = self.root / 'git-shim'
+        bindir.mkdir()
+        shim = bindir / 'git'
+        shim.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> ' + shlex.quote(str(calls))
+                        + '\nexec ' + shlex.quote(shutil.which('git', path=self.env['PATH'])) + ' "$@"\n')
+        shim.chmod(0o755)
+        self.env['PATH'] = str(bindir) + os.pathsep + self.env['PATH']
+        self.raw(['plan', '--operation', 'in', '--config', config])
+        lines = calls.read_text().splitlines()
+        trees = [line.rsplit(' ', 1)[1] for line in lines if ' ls-tree -rz ' in line]
+        blobs = [line.rsplit(' ', 1)[1] for line in lines if ' cat-file blob ' in line]
+        sizes = [line.rsplit(' ', 1)[1] for line in lines if ' cat-file -s ' in line]
+        # 三個 commit 加上 HEAD：每個 commit 的樹各讀一次
+        self.assertEqual(len(trees), 4)
+        self.assertEqual(sorted(trees), sorted(set(trees)))
+        self.assertGreater(len(blobs), 10)
+        self.assertEqual(sorted(blobs), sorted(set(blobs)))
+        # 每個 blob 在讀內容之前都先檢查過大小
+        self.assertEqual(sizes, blobs)
 
     def test_push_plan_read_only_and_scoped_commit(self):
         self.edit()
