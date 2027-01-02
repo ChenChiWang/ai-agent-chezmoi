@@ -93,12 +93,12 @@ pre-allowed, so `in` and `push` always go through Claude Code's permission promp
 | macOS | full sync: bring-up, checkpoints, recording and publishing | real machines; CI `macos-15` |
 | Linux | full sync | CI `ubuntu-24.04` runs every test; the only real bring-up so far is inside WSL |
 | Windows through WSL2 | full sync, with Claude Code running inside WSL (the CLI, or the VS Code extension in a WSL window) | one real bring-up on WSL2 Ubuntu 24.04 with the `claude` profile; VS Code WSL mode verified; CI `windows-2025 (WSL2 Ubuntu 24.04)` under umask `002`; Codex unverified |
-| Native Windows | **experimental full sync** through Git Bash, the shell Claude Code uses on Windows: bring-up, checkpoints, recording and publishing with the same commands. The follower mode (`setup/windows-follow.ps1`: preview, Gitleaks scan, then apply exactly what you saw) stays for a host that should only receive the rules | real Windows 11 bring-up (`preflight`/`doctor`/`status`/`check`) and a complete `plan`/`push`/`in` loop against a fixture source; CI `windows-2025 (native engine, experimental)` and `windows-2025 (native follower)` |
+| Native Windows | **experimental full sync** through Git Bash, the shell Claude Code uses on Windows: bring-up, checkpoints, recording and publishing with the same commands. The follower mode (`setup/windows-follow.ps1`: preview, Gitleaks scan, then apply exactly what you saw) stays for a host that should only receive the rules | real Windows 11 bring-up (`preflight`/`doctor`/`status`/`check`) and a complete `plan`/`push`/`in` loop against a fixture source; CI `windows-2025 (native engine)` and `windows-2025 (native follower)` |
 
 Native Windows runs the engine through Git Bash since 2026-10-09: ownership and
 permissions are ACLs, redirections include junctions, and there are no mode bits (see the
-platform layer in [`docs/sync-v2.md`](./docs/sync-v2.md)). The native engine CI job is
-still experimental (`continue-on-error`); progress is tracked in
+platform layer in [`docs/sync-v2.md`](./docs/sync-v2.md)). The native engine CI job has
+to pass since 2027-01-02; what is still open is tracked in
 [#15](https://github.com/ChenChiWang/ai-agent-chezmoi/issues/15). The Windows guide is
 [`docs/wsl.md`](./docs/wsl.md) (Traditional Chinese): WSL bring-up, VS Code, the native
 follower in section 7 and the native full sync in section 8.
@@ -252,8 +252,8 @@ sh tests/session-acceptance.sh claude|codex      # fresh-session acceptance agai
 Commits and pushes happen only in temporary local fixtures; the tests never touch
 your private repository. CI ([`.github/workflows/tests.yml`](./.github/workflows/tests.yml)) runs
 all of them except `session-acceptance.sh` on Ubuntu 24.04, macOS 15 and WSL2 Ubuntu 24.04, plus
-the native Windows follower end-to-end test (`.github/ci/test-windows-follow.ps1`) and, allowed
-to fail while native Windows is experimental, the native engine end-to-end test
+the native Windows follower end-to-end test (`.github/ci/test-windows-follow.ps1`) and the
+native engine end-to-end test
 (`.github/ci/test-windows-engine.py`: a full `plan`/`push`/`in` loop against a fixture),
 `tests/test-scanner.py` and `tests/test-write.py` natively.
 
