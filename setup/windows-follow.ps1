@@ -130,10 +130,11 @@ try {
     if ($scan.Code -ne 0) { Stop-Follow "SCANNER_ERROR: gitleaks exit $($scan.Code); nothing applied" 70 }
     Write-Output "OK   scan: $($map.Count) files clean (gitleaks $GitleaksVersion)"
 
-    # 4. 預覽用匯出的版本產生 diff，完全不動 source；套用時才 fast-forward
+    # 4. diff、套用與驗證都只讀掃描過的那份匯出（$tree），不讀 source 的工作目錄：
+    #    掃描之後才出現在 source 裡的修改、未追蹤或被忽略的檔案，都不會進到 ~/.claude。
+    #    預覽完全不動 source；套用時才 fast-forward，那只是讓 checkout 跟上遠端。
     if ($Apply -and $incoming.Count -gt 0) { Invoke-Git @('merge', '--ff-only', '--quiet', $remote) | Out-Null }
-    $diffSource = if ($Apply) { $script:Source } else { $tree }
-    $diff = Invoke-Tool $chezmoi @('--source', $diffSource, 'diff', '--no-pager', '--no-tty', '--recursive', $Claude)
+    $diff = Invoke-Tool $chezmoi @('--source', $tree, 'diff', '--no-pager', '--no-tty', '--recursive', $Claude)
     if ($diff.Code -ne 0) { Stop-Follow ('chezmoi diff failed: ' + $diff.Err.Trim()) 70 }
     if (-not $diff.Out.Trim()) {
         Write-Output 'NO_CHANGES: ~/.claude already matches REMOTE_HEAD'
@@ -147,7 +148,7 @@ try {
     }
 
     # 5. 只套用 ~/.claude；檔案在本機被改過時 chezmoi 會以 EOF 停下，不覆寫
-    $applied = Invoke-Tool $chezmoi @('apply', '--no-tty', '--recursive', $Claude)
+    $applied = Invoke-Tool $chezmoi @('--source', $tree, 'apply', '--no-tty', '--recursive', $Claude)
     if ($applied.Code -ne 0) {
         if ($applied.Err -match 'has changed since chezmoi last wrote it') {
             Stop-Follow ('a file under ~/.claude was edited locally, so apply stopped: ' + (($applied.Err.Trim() -split "`n")[0]) + ' -> review that file, then decide whether to overwrite it') 66
@@ -155,9 +156,10 @@ try {
         Stop-Follow ('chezmoi apply failed: ' + $applied.Err.Trim()) 70
     }
 
-    # 6. 驗證：~/.claude 與 source 一致，且沒有部署引擎
-    $left = Invoke-Tool $chezmoi @('diff', '--no-pager', '--no-tty', '--recursive', $Claude)
+    # 6. 驗證：~/.claude 與掃描過的版本一致、source 的 HEAD 就是那個版本，且沒有部署引擎
+    $left = Invoke-Tool $chezmoi @('--source', $tree, 'diff', '--no-pager', '--no-tty', '--recursive', $Claude)
     if ($left.Code -ne 0 -or $left.Out.Trim()) { Stop-Follow '~/.claude still differs from the source after apply' 70 }
+    if ((Invoke-Git @('rev-parse', 'HEAD')) -ne $remote) { Stop-Follow "the source is not at $remote after apply" 70 }
     if (Test-Path (Join-Path $UserHome '.config\ai-agent')) { Stop-Follow '~/.config/ai-agent appeared; it must not be deployed on native Windows' 70 }
     Write-Output "OK: ~/.claude matches $remote"
 } finally {

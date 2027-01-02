@@ -117,6 +117,50 @@ try {
     Invoke-Git @('-C', $work, 'revert', '--no-edit', 'HEAD') | Out-Null
     Invoke-Git @('-C', $work, 'push', '-q', 'origin', 'main') | Out-Null
 
+    # source 裡被忽略的檔案不在掃描過的版本裡：不會被套用（#69）
+    $r = Invoke-Follow @()
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'NO_CHANGES') "preview before the ignored file: $($r.Out)"
+    $head = ([regex]::Match($r.Out, 'REMOTE_HEAD: ([0-9a-f]{40})')).Groups[1].Value
+    Add-Content -Path (Join-Path $source '.git\info\exclude') -Value 'dot_claude/ignored-extra.md' -Encoding ASCII
+    Set-Content -Path (Join-Path $source 'dot_claude\ignored-extra.md') -Value 'never scanned' -Encoding ASCII
+    Assert-True (-not (Invoke-Git @('-C', $source, 'status', '--porcelain'))) 'the ignored file shows in git status'
+    $r = Invoke-Follow @('-Apply', '-Expect', $head)
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'NO_CHANGES') "apply with an ignored file: $($r.Out)"
+    Assert-True (-not (Test-Path (Join-Path $claude 'ignored-extra.md'))) 'an ignored source file was applied'
+    Remove-Item -Force (Join-Path $source 'dot_claude\ignored-extra.md')
+
+    # source 在掃描期間被修改：套用的仍是掃描過的版本（#69）。
+    # 以包住真正 Gitleaks 的 gitleaks.cmd 模擬：它在掃描開始時改 source 裡這次 incoming 沒有動到的檔案
+    $adapter = '.chezmoitemplates/ai/adapters/claude.md'
+    $realGitleaks = (Get-Command gitleaks -CommandType Application | Select-Object -First 1).Source
+    $wrapperDir = Join-Path $root 'wrapper'
+    New-Item -ItemType Directory -Path $wrapperDir | Out-Null
+    Set-Content -Path (Join-Path $wrapperDir 'gitleaks.cmd') -Encoding ASCII -Value @(
+        '@echo off',
+        ('if "%1"=="dir" echo edited during the scan>> "' + (Join-Path $source ($adapter -replace '/', '\')) + '"'),
+        ('"' + $realGitleaks + '" %*'),
+        'exit /b %ERRORLEVEL%')
+    Add-Content -Path (Join-Path $work $instructions) -Value "`nSecond incoming rule.`n" -Encoding UTF8
+    Invoke-Git @('-C', $work, 'commit', '-q', '-am', 'second incoming rule') | Out-Null
+    Invoke-Git @('-C', $work, 'push', '-q', 'origin', 'main') | Out-Null
+    $r = Invoke-Follow @()
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'INCOMING: 1') "preview before the concurrent edit: $($r.Out)"
+    $head = ([regex]::Match($r.Out, 'REMOTE_HEAD: ([0-9a-f]{40})')).Groups[1].Value
+    $pathBefore = $env:PATH
+    $env:PATH = "$wrapperDir;$env:PATH"
+    $r = Invoke-Follow @('-Apply', '-Expect', $head)
+    $env:PATH = $pathBefore
+    Assert-True ((Get-Content -Raw (Join-Path $source ($adapter -replace '/', '\'))) -match 'edited during the scan') "the wrapper did not edit the source: $($r.Out)"
+    Assert-True ($r.Code -eq 0 -and $r.Out -match 'OK: ~/.claude matches') "apply during a concurrent edit: $($r.Out)"
+    $deployed = Get-Content -Raw (Join-Path $claude 'CLAUDE.md')
+    Assert-True ($deployed -match 'Second incoming rule') 'the incoming rule was not applied'
+    Assert-True ($deployed -notmatch 'edited during the scan') 'an unscanned source edit was applied'
+    Assert-True ((Invoke-Git @('-C', $source, 'rev-parse', 'HEAD')) -eq $head) 'the source did not advance'
+    # 那個修改留在 source 裡，下一次執行會停下來回報
+    $r = Invoke-Follow @()
+    Assert-True ($r.Code -eq 66) "local change left by the concurrent edit: $($r.Out)"
+    Invoke-Git @('-C', $source, 'checkout', '--', $adapter) | Out-Null
+
     # source 有本地修改：這台只跟隨，停下來
     Add-Content -Path (Join-Path $source $instructions) -Value 'local edit' -Encoding UTF8
     $r = Invoke-Follow @()
