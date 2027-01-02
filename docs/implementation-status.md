@@ -3,6 +3,20 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-02 — `status` starts fewer Git processes
+
+Tracking issue #68 (first part). `status` read the index entry, the index blob, the `HEAD`
+blob and the hash of the working file with one Git process each, per file. It now reads
+all index entries with one `ls-files`, all index blobs with one `cat-file --batch`, reuses
+a blob it already read when `HEAD` holds the same one, asks each `ls-tree` question once,
+and hashes working files in process. Whatever a batch cannot answer (a conflict, a path
+that is a directory in the index, a missing or non-blob object, a failed batch) goes
+through the per-file call as before, so results and error labels are unchanged. On one
+macOS machine with three products: 349 child processes and 3.1 s before, 99 and 1.5 s
+after (one measurement each). Still per file: `ls-tree` (59 calls; three tests replace
+`git` with a stub keyed on that call's argument positions) and `chezmoi cat` (34).
+`Engine.history()` is untouched.
+
 ## 2027-01-02 — the Windows follower applies what it scanned
 
 Tracking issue #69. `setup/windows-follow.ps1` scanned an export of the remote revision
