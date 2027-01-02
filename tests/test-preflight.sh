@@ -1,5 +1,5 @@
 #!/bin/sh
-# preflight 的平台檢查：Git Bash 是 experimental 的 OK，Cygwin 要 FAIL，POSIX 平台不得多出任何 platform 行；
+# preflight 的平台檢查：Git Bash 要 OK，Cygwin 要 FAIL，POSIX 平台不得多出任何 platform 行；
 # WSL 上解析到 Windows 磁碟的 claude 要 WARN。
 # 以 PATH shim 假造 uname、ssh、wslpath 與 claude，不連網、不讀使用者的 HOME。
 set -eu
@@ -41,7 +41,7 @@ expect_line() {
 
 for os in MINGW64_NT-10.0-26200 MSYS_NT-10.0-26200; do
   run_preflight "$os"
-  expect_line "^OK   platform: native Windows ($os) through Git Bash, experimental" "$os"
+  expect_line "^OK   platform: native Windows ($os) through Git Bash (docs/wsl\.md section 8)\$" "$os"
   expect_line "^WARN engine: not deployed" "$os engine check without -x"
 done
 run_preflight CYGWIN_NT-10.0-26200
