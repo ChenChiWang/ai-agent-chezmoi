@@ -17,6 +17,14 @@ after (one measurement each). Still per file: `ls-tree` (59 calls; three tests r
 `git` with a stub keyed on that call's argument positions) and `chezmoi cat` (34).
 `Engine.history()` is untouched.
 
+Second part: `plan`, `in` and `push` walk the commits between two revisions and read the
+tree and the mapped blobs of each. The tree of a commit named by its full object id, and
+a blob that passed the size check, are now read once per run. With five commits on the
+test fixture: `plan --operation in` 577 Git processes and 5.2 s before, 169 and 2.1 s
+after; `plan --operation push` 509 and 4.7 s before, 165 and 2.1 s after (one measurement
+each). Console output and the plan documents are the same. The number of scans is
+unchanged: three per commit.
+
 ## 2027-01-02 — the Windows follower applies what it scanned
 
 Tracking issue #69. `setup/windows-follow.ps1` scanned an export of the remote revision
