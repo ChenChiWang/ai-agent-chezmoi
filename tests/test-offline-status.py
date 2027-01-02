@@ -129,6 +129,74 @@ class OfflineStatusTests(unittest.TestCase):
         self.tracer.write_text(original.replace("exec " + shlex.quote(self.real_git), prefix + "exec " + shlex.quote(self.real_git)))
         self.assertIn(b"GIT_ERROR: HEAD blob", self.status(70))
 
+    def test_batched_reads_equal_single_reads(self):
+        # status 一次讀出 index 項目與 blob、在行程內算工作檔案的雜湊；批次讀取失敗時逐一查詢，兩者輸出必須相同（#68）
+        calls = self.root / "calls"
+        original = self.tracer.read_text()
+        record = 'printf \'%s\\n\' "$*" >> ' + shlex.quote(str(calls)) + '\n'
+
+        def run(extra=""):
+            self.tracer.write_text(original.replace("exec " + shlex.quote(self.real_git),
+                                                    record + extra + "exec " + shlex.quote(self.real_git)))
+            calls.write_text("")
+            output = self.status(2)  # 夾具的 destination 是空的
+            return output, [line.split("--no-lazy-fetch ", 1)[1] for line in calls.read_text().splitlines()]
+
+        (self.src / REL).write_bytes((self.src / REL).read_bytes() + b"\nWorking change.\n")
+        output, commands = run()
+        self.assertIn(("SOURCE: %s staged=changed working=changed" % REL).encode(), output)
+        # 其他檔案的工作內容與 index 相同：行程內算出的雜湊必須等於 Git 存進 index 的 oid
+        sources = [line for line in output.splitlines() if line.startswith(b"SOURCE: ")]
+        self.assertGreater(len(sources), 10)
+        self.assertEqual([line for line in sources if not line.endswith(b"working=clean")],
+                         [("SOURCE: %s staged=changed working=changed" % REL).encode()])
+        self.compare_with_single_reads(run, output, commands, sources)
+
+        # 有 commit 之後：一個檔案 index 與 HEAD 不同、一個只有工作內容不同，其餘的 HEAD blob 與 index 共用
+        self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-q", "-m", "baseline")
+        adapter = ".chezmoitemplates/ai/adapters/claude.md"
+        (self.src / adapter).write_bytes((self.src / adapter).read_bytes() + b"\nStaged change.\n")
+        self.git("add", adapter)
+        output, commands = run()
+        self.assertEqual([line for line in output.splitlines() if line.startswith(b"SOURCE: ")],
+                         [("SOURCE: %s staged=clean working=changed" % REL).encode(),
+                          ("SOURCE: %s staged=changed working=clean" % adapter).encode()])
+        # HEAD 與 index 不同的那一個 blob 不在批次裡，只有它逐一讀取
+        self.compare_with_single_reads(run, output, commands, None, head_reads=1)
+
+    def compare_with_single_reads(self, run, output, commands, sources, head_reads=0):
+        self.assertEqual(len([c for c in commands if c.startswith("ls-files --stage -z -- ")]), 1)
+        self.assertEqual(commands.count("cat-file --batch"), 1)
+        self.assertEqual(len([c for c in commands if c.startswith("cat-file blob ")]), head_reads)
+        self.assertEqual([c for c in commands if c.startswith(("hash-object", "ls-files --stage -- "))], [])
+        # 批次讀 blob 失敗、批次讀 index 失敗、輸出不是 -z 格式：各自退回逐一查詢，輸出逐位元組相同
+        failures = {
+            "blobs": 'case "${8:-} ${9:-}" in "cat-file --batch") exit 1 ;; esac\n',
+            "index": 'case "${8:-} ${9:-} ${10:-}" in "ls-files --stage -z") exit 1 ;; esac\n',
+            "framing": 'case "${8:-} ${9:-} ${10:-}" in "ls-files --stage -z") shift 10; exec ' + shlex.quote(self.real_git)
+                       + ' -C ' + shlex.quote(str(self.src)) + ' ls-files --stage "$@" ;; esac\n',
+        }
+        for name, extra in failures.items():
+            with self.subTest(failure=name):
+                slow, single = run(extra)
+                self.assertEqual(slow, output)
+                blob_reads = len([c for c in single if c.startswith("cat-file blob ")])
+                index_reads = len([c for c in single if c.startswith("ls-files --stage -- ")])
+                if name == "blobs":
+                    self.assertEqual(single.count("cat-file --batch"), 1)
+                    self.assertEqual(index_reads, 0)
+                    self.assertGreater(blob_reads, 10)
+                else:
+                    self.assertGreater(index_reads, 10)
+                    self.assertGreater(blob_reads, 10)
+                if sources is not None:
+                    # 內容相同的檔案共用一個 blob，只讀一次
+                    paths = [line.split()[1].decode() for line in sources]
+                    oids = {line.split()[1] for line in self.git("ls-files", "--stage", "--", *paths).splitlines()}
+                    self.assertEqual(blob_reads, len(oids))
+                    if name != "blobs":
+                        self.assertEqual(index_reads, len(sources))
+
     def test_unsupported_git_fails_before_object_reads(self):
         # Simulate an old executable; ensure only the capability probe is called.
         calls = self.root / "calls"

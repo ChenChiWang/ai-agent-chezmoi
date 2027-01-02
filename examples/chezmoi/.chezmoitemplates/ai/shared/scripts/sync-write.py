@@ -1271,6 +1271,7 @@ class Status:
             need(not override.exists(), 'BLOCKED_OVERRIDE: review AGENTS.override.md before deployment', 65)
         self.tool_path = os.environ.get('PATH', os.defpath)
         self.report = []
+        self.trees = {}
 
     def home(self, key, suffix):
         value = os.environ.get(key, '')
@@ -1288,16 +1289,76 @@ class Status:
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
-    def git(self, *args):
+    def git(self, *args, data=None):
         """只讀 Git 中繼資料與物件：最小環境、關閉 hooks 與 fsmonitor、禁止 lazy fetch。回傳 (exit, stdout)。"""
+        # 同一次執行裡 HEAD 不變，相同的 ls-tree 查詢只問一次
+        cached = args[0] == 'ls-tree' and data is None
+        if cached and args in self.trees:
+            return self.trees[args]
         command = ['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
                    '-C', str(self.src), '--no-lazy-fetch', *args]
         try:
-            run = subprocess.run(command, env=self.git_env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+            run = subprocess.run(command, env=self.git_env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120,
+                                 **({'stdin': subprocess.DEVNULL} if data is None else {'input': data}))
         except (OSError, subprocess.SubprocessError):
             return 1, b''
+        if cached:
+            self.trees[args] = run.returncode, run.stdout
         return run.returncode, run.stdout
+
+    def index_entries(self, paths):
+        """一次讀出多個路徑的 index 項目：{路徑: ls-files --stage 的欄位}。只收「沒有項目」與「恰好一個同名項目」
+        這兩種結果；其他情況（衝突的多個 stage、路徑在 index 裡是目錄、讀取失敗）不收，由呼叫端逐一查詢。"""
+        found = {}
+        # 只批次處理不含 pathspec 特殊字元的路徑；分批是為了不超過 Windows 的命令列長度
+        plain = [rel for rel in paths if re.fullmatch(r'[A-Za-z0-9._/-]+', rel)]
+        for start in range(0, len(plain), 100):
+            batch = plain[start:start + 100]
+            rc, out = self.git('ls-files', '--stage', '-z', '--', *batch)
+            # 輸出必須是完整的 -z 格式（每筆「mode oid stage<TAB>路徑<NUL>」），否則整批交給逐一查詢
+            if rc != 0 or (out and not out.endswith(b'\0')):
+                continue
+            records = [record.split(b'\t', 1) for record in out.split(b'\0') if record]
+            if any(len(record) != 2 or len(record[0].split()) != 3 for record in records):
+                continue
+            for rel in batch:
+                name = rel.encode()
+                matched = [meta for meta, path in records if path == name or path.startswith(name + b'/')]
+                exact = [meta for meta, path in records if path == name]
+                if not matched:
+                    found[rel] = []
+                elif len(matched) == 1 and exact:
+                    found[rel] = exact[0].split() + [name]
+        return found
+
+    def blobs(self, oids):
+        """一次讀出多個 blob：{oid: 內容}。不是 blob、不存在或讀取失敗的 oid 不收，由呼叫端逐一查詢。"""
+        found = {}
+        oids = sorted(set(oids))
+        if not oids:
+            return found
+        rc, out = self.git('cat-file', '--batch', data=''.join(oid + '\n' for oid in oids).encode())
+        if rc != 0:
+            return found
+        position = 0
+        for oid in oids:
+            end = out.find(b'\n', position)
+            if end < 0:
+                return found
+            header = out[position:end].split()
+            position = end + 1
+            if len(header) == 2 and header[1] == b'missing':
+                continue
+            if len(header) != 3 or header[0].decode('ascii', 'replace') != oid or not header[2].isdigit():
+                return found
+            size = int(header[2])
+            content = out[position:position + size]
+            if len(content) != size or out[position + size:position + size + 1] != b'\n':
+                return found
+            position += size + 1
+            if header[1] == b'blob':
+                found[oid] = content
+        return found
 
     def retired(self, head_paths, profile, kind):
         """HEAD 有、工作目錄已經沒有的 skill 的路徑。"""
@@ -1374,6 +1435,10 @@ class Status:
         retired = self.retired(head_paths, source_profile, 'source') if head else ()
         orphans = self.retired(head_paths, target_profile, 'target') if (head and target_profile) else ()
         changed = False
+        # index 的項目與 blob 各讀一次；批次讀不到的由下面逐一查詢，結果與錯誤和逐一查詢時相同
+        index = self.index_entries(files + retired)
+        blobs = self.blobs(fields[1].decode() for fields in index.values()
+                           if len(fields) == 4 and re.fullmatch(rb'[0-9a-f]{40}|[0-9a-f]{64}', fields[1]))
         for rel in files + retired:
             need(unlinked(self.src / rel), 'INVALID_SOURCE: symlink: ' + rel, 65)
             gone = rel in retired
@@ -1396,17 +1461,22 @@ class Status:
                     except (ValueError, api.ScanError):
                         raise Block(65, 'UNSUPPORTED_TEMPLATE: delimiter in shared text: ' + rel) from None
             # 只讀 blob 的中繼資料與內容，不經過 diff driver 或 clean filter
-            rc, entry = self.git('ls-files', '--stage', '--', rel)
-            need(rc == 0, 'GIT_ERROR: index read', 70)
+            if rel in index:
+                fields = index[rel]
+            else:
+                rc, entry = self.git('ls-files', '--stage', '--', rel)
+                need(rc == 0, 'GIT_ERROR: index read', 70)
+                fields = entry.split()
             index_mode = index_oid = ''
-            fields = entry.split()
             if fields:
                 need(len(fields) == 4 and fields[2] == b'0', 'BLOCKED_CONFLICT: ' + rel, 66)
                 index_mode, index_oid = fields[0].decode(), fields[1].decode()
                 need(index_mode in ('100644', '100755'), 'INVALID_SOURCE: index type: ' + rel, 65)
-                rc, blob = self.git('cat-file', 'blob', index_oid)
-                need(rc == 0, 'GIT_ERROR: index blob', 70)
-                store(work / 'scan' / 'index', rel, blob)
+                if index_oid not in blobs:
+                    rc, blob = self.git('cat-file', 'blob', index_oid)
+                    need(rc == 0, 'GIT_ERROR: index blob', 70)
+                    blobs[index_oid] = blob
+                store(work / 'scan' / 'index', rel, blobs[index_oid])
             base_mode = base_oid = ''
             if head:
                 rc, entry = self.git('ls-tree', head, '--', rel)
@@ -1416,14 +1486,22 @@ class Status:
                     need(len(fields) == 4 and fields[1] == b'blob', 'INVALID_SOURCE: HEAD type: ' + rel, 65)
                     base_mode, base_oid = fields[0].decode(), fields[2].decode()
                     need(base_mode in ('100644', '100755'), 'INVALID_SOURCE: HEAD mode: ' + rel, 65)
-                    rc, blob = self.git('cat-file', 'blob', base_oid)
-                    need(rc == 0, 'GIT_ERROR: HEAD blob', 70)
-                    store(work / 'scan' / 'head', rel, blob)
+                    if base_oid not in blobs:
+                        rc, blob = self.git('cat-file', 'blob', base_oid)
+                        need(rc == 0, 'GIT_ERROR: HEAD blob', 70)
+                        blobs[base_oid] = blob
+                    store(work / 'scan' / 'head', rel, blobs[base_oid])
             oid = mode = ''
             if not gone:
-                rc, out = self.git('hash-object', '--no-filters', str(out_path))
-                need(rc == 0, 'GIT_ERROR: hash', 70)
-                oid = out.rstrip(b'\n').decode()
+                # 不經 filter 的 blob 雜湊就是「blob 長度、NUL、內容」的雜湊；演算法依這個 repository 的 oid 長度。
+                # 判斷不出演算法或本機沒有那個演算法時，照舊交給 Git 計算
+                algorithm = {40: 'sha1', 64: 'sha256'}.get(len(index_oid or base_oid or head))
+                try:
+                    oid = hashlib.new(algorithm or '', b'blob %d\0' % len(content) + content).hexdigest()
+                except (ValueError, TypeError):
+                    rc, out = self.git('hash-object', '--no-filters', str(out_path))
+                    need(rc == 0, 'GIT_ERROR: hash', 70)
+                    oid = out.rstrip(b'\n').decode()
                 mode = '100755' if api.executable_bit(self.src / rel, index_mode) else '100644'
             staged = 'clean' if (base_oid, base_mode) == (index_oid, index_mode) else 'changed'
             working = 'clean' if (oid, mode) == (index_oid, index_mode) else 'changed'
