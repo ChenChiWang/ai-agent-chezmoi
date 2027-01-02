@@ -11,10 +11,10 @@ fail() { printf 'FAIL %s: %s -> %s\n' "$1" "$2" "$3"; fails=$((fails+1)); }
 vge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$2" ]; }
 
 echo "platform: $(uname -s) $(uname -m)"
-# 原生 Windows：Git Bash（MINGW／MSYS）是 Windows 版 Claude Code 的 Bash 工具，引擎經由它執行（experimental，#15）；
+# 原生 Windows：Git Bash（MINGW／MSYS）是 Windows 版 Claude Code 的 Bash 工具，引擎經由它執行（#15）；
 # Cygwin 未支援。只在這些平台多印一行，POSIX 輸出不變。
 case "$(uname -s)" in
-  MINGW*|MSYS*) ok platform "native Windows ($(uname -s)) through Git Bash, experimental (docs/wsl.md section 8)" ;;
+  MINGW*|MSYS*) ok platform "native Windows ($(uname -s)) through Git Bash (docs/wsl.md section 8)" ;;
   CYGWIN*) fail platform "Cygwin ($(uname -s)) unsupported" "use Git for Windows (Git Bash) or WSL (docs/wsl.md)" ;;
 esac
 if command -v git >/dev/null 2>&1; then
