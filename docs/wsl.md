@@ -1,8 +1,8 @@
 # 在 Windows 上透過 WSL 上線
 
 > 對象：Windows 使用者，以及被指派協助上線的 agent。
-> Windows 有三條路：WSL2（第 1～5 節，正式支援）、原生 Windows 經 Git Bash 的完整同步（第 8 節，
-> experimental），以及只接收規則的跟隨模式（第 7 節）。Cygwin 不支援。
+> Windows 有三條路：WSL2（第 1～5 節）、原生 Windows 經 Git Bash 的完整同步（第 8 節），
+> 以及只接收規則的跟隨模式（第 7 節）。前兩條都是正式支援。Cygwin 不支援。
 
 WSL 內的上線流程跟 Linux 相同（`setup/AGENT-SETUP.md` 的 Step 1～7）。這份文件只記錄 WSL
 特有、而且實際上線時會踩到的地方。
@@ -145,14 +145,14 @@ powershell -ExecutionPolicy Bypass -File setup\windows-follow.ps1 -Apply -Expect
 不要用不帶路徑的 `chezmoi apply` 或 `chezmoi update`：它們會把引擎部署到 `~/.config/ai-agent`，
 這台就變成「有引擎、沒參數檔」，被共用指示當成上線不完整而每次回報。
 
-## 8. 原生 Windows 的完整同步（experimental）
+## 8. 原生 Windows 的完整同步
 
 Windows 版 Claude Code 的 Bash 工具是 Git for Windows 的 Git Bash，`sh ~/.config/ai-agent/bin/sync.sh ...`
 在裡面直接可用（`~` 路徑由 MSYS 轉成 Windows 路徑交給原生 Python）。所以上線流程就是
 `setup/AGENT-SETUP.md` 的 Step 1～7，差異只有：
 
 1. 工具用 winget 裝（Git、Python 3、chezmoi），Gitleaks 用 `setup/install-gitleaks.ps1`，並把 `~/.local/bin`
-   加進 PATH。`preflight.sh` 在 Git Bash 執行，會印 `OK platform: native Windows ... experimental`。
+   加進 PATH。`preflight.sh` 在 Git Bash 執行，會印 `OK platform: native Windows ... through Git Bash`。
 2. 不需要 chezmoi 的 `umask` 設定（NTFS 沒有 mode bits，`doctor` 會回報 not applicable）。
 3. 參數檔的路徑用 `C:/Users/you/...` 的形式，寫完後用
    `python3 ~/.config/ai-agent/bin/scan-secrets.py --make-private <檔案或目錄>` 把參數檔與 `plan_dir`
@@ -162,9 +162,13 @@ Windows 版 Claude Code 的 Bash 工具是 Git for Windows 的 Git Bash，`sh ~/
 
 原生 Windows 的語意（見 `docs/sync-v2.md` 平台層）：擁有者與權限以 ACL 判定；重導向包含 junction 與其他
 reparse point；快照記錄的是預期模式（source 以 HEAD 為準、target 以 mapping 為準），執行位元由 git 承擔；
-暫存區在 `%TEMP%`，每個暫存目錄建立時就設成私有。目前的證據是實機對 fixture source 跑完一輪
-`doctor`、`status`、`check`、`plan push`、`push`、`check`、`plan in`、`in`；原生引擎的測試與 CI job 是
-#15 的 W6，之後才會從 experimental 升級。
+暫存區在 `%TEMP%`，每個暫存目錄建立時就設成私有。
+
+依據（見下方驗證紀錄 2026-10-12 與 2027-01-02）：一台實機對真實私有 source 上線、接收引擎更新、發布一次
+修改，macOS 與 WSL 收到的內容與執行位元都正確；CI 的 `windows-2025 (native engine)` 自 2027-01-02 起必須通過。
+尚未驗證的部分：Codex 與 `agy` 在原生 Windows 當 writer（`agy` 的標準 sandbox 在這台機器上無法執行
+Git Bash，開工檢查跑不起來）；`test-layout.py`、`test-migration.py`、`test-offline-status.py` 與 shell 測試
+只在 POSIX 執行。
 
 ## 驗證紀錄
 
@@ -174,4 +178,7 @@ reparse point；快照記錄的是預期模式（source 以 HEAD 為準、target
 | 2026-09-27 | 同上機器的原生 Windows 端；Windows PowerShell 5.1、chezmoi 2.71.0（winget）、Gitleaks 8.30.1 | `setup/windows-follow.ps1` 對真實私有 dotfiles 預覽：遠端 40 個檔案掃描乾淨、`NO_CHANGES`；`.github/ci/test-windows-follow.ps1` 的端對端情境全部通過 |
 | 2026-10-09 | 同上機器的原生 Windows 端；Python 3.14、Git 2.46.2、chezmoi 2.71.0、Gitleaks 8.30.1、Windows PowerShell 5.1 與 Git Bash | 引擎對 `%TEMP%` 下的 fixture source 與 bare remote 跑完 `doctor`（14 ok／0 fail）、`status`、`check`、`plan push`、`push`（HEAD 的 `.py` 保持 100755）、`check`（BEHIND 1）、`plan in`、`in`、`status`（NO_CHANGES）；對真實私有 source 的 `status` 只回報缺少的引擎目標；`preflight.sh` 在 Git Bash 0 fail |
 | 2026-10-12 | 同上機器的原生 Windows 端；Python 3.13（`python3` 別名）、Git 2.46.2、chezmoi 2.71.0、Gitleaks 8.30.1、Claude Code 與 Codex CLI 0.162.1 都在 PATH；profile `claude-codex`、writer `claude`、`auto_in` false，路徑 4A | 第一次對真實私有 source 與 SSH remote 上線：`preflight.sh` 0 fail；`chezmoi apply --no-tty` 部署引擎；參數檔與 `plan_dir` 用 `--make-private` 設成私有；`doctor` 17 ok／0 warn／0 fail。第一次 `check` 回 `NETWORK_ERROR`：隔離環境下 MSYS `ssh` 找不到 `~/.ssh/id_*`（#47）；修正後 `check` `UP_TO_DATE` |
+| 2027-01-02 | 同上機器的原生 Windows 端；Windows 11 Pro 10.0.26300、Python 3.13.14、Git 2.46.2、chezmoi 2.71.0、Gitleaks 8.30.1、Claude Code 2.1.358、Git Bash；profile `claude-codex-agy`、writer `claude`、`auto_in` false | `preflight.sh` 0 fail。`check` `BEHIND 1`：`plan --operation in` 帶到引擎更新（三個 `.py` 與 `dotfiles-sync` 的 `SKILL.md`），四個雜湊與公開版本相同，核准後 `in`；之後 `status` `NO_CHANGES`、`check --force` `UP_TO_DATE`、`doctor` 18 ok／0 warn／0 fail。接著發布一次真實修改：共用指示加一個小節，`plan --operation push`、核准後 `push`；`check --force` `UP_TO_DATE`、`status` `NO_CHANGES`，三個產品的指示檔與 plan 的雜湊相同，`git ls-tree HEAD` 的三個 `.py` 仍是 `100755` |
+| 2027-01-02 | 接收上一列從原生 Windows 發布的修改：macOS（Darwin 25.6.0 arm64；Git 2.55.0、chezmoi 2.71.0、Python 3.9.6；profile `claude-codex-agy`） | `check --force` `BEHIND 1`；`plan --operation in` 只含共用指示，三個指示檔的雜湊與原生 Windows 產生的相同；核准後 `in`；`status` `NO_CHANGES`、`check --force` `UP_TO_DATE`、`doctor` 18 ok／0 warn／0 fail；`git ls-tree HEAD` 的三個 `.py` 是 `100755`，部署的三個 `.py` 是 `-rwxr-xr-x` |
+| 2027-01-02 | 接收同一個修改：同一台機器的 WSL2 Ubuntu 24.04.1（kernel 6.18.58.1-microsoft-standard-WSL2；Git 2.55.0、chezmoi 2.71.1、Python 3.12.3、Gitleaks 8.30.1、Claude Code 2.1.283、umask `0022`；profile `claude`） | 這台自 2026-10-09 起沒有同步，落後 7 個 commit，其中包含 `agy` 的轉換。舊引擎以 `BLOCKED_OUT_OF_SCOPE_HISTORY` 拒絕整段，沒有任何變更。維護者依 `docs/sync-v2.md`「Upgrading from an engine with the fixed list」核對五個引擎檔的雜湊後手動置換，並把 `repository_profile` 設為 `claude-codex-agy`；之後 `plan --operation in` 列出 7 個 commit 與 3 個 `.claude` 輸出，核准後 `in`；`status` `NO_CHANGES`、`check --force` `UP_TO_DATE`、`doctor` 16 ok／0 warn／0 fail；`~/.claude/CLAUDE.md` 的雜湊與原生 Windows、macOS 相同，沒有建立 `.gemini`；`git ls-tree HEAD` 的三個 `.py` 是 `100755`，部署的三個 `.py` 是 `-rwxr-xr-x` |
 | 2026-09-27 | 同上機器；VS Code 1.137.0 以 WSL 模式開啟，WSL 內安裝 Claude Code 擴充 2.1.283（使用擴充自帶的 `native-binary/claude`） | 新對話的第一個工具呼叫就是開工檢查（`NO_CHANGES`、`CHECKED_TODAY`），之後才讀專案；session 紀錄寫在 WSL 的 `~/.claude/projects/` |

@@ -3,14 +3,29 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-02 — native Windows is a supported platform
+
+Tracking issue #15 (W7, text part). Full sync on native Windows through Git Bash is no
+longer called experimental in the READMEs, `docs/wsl.md`, `docs/new-machine.md`,
+`setup/AGENT-SETUP.md` and the `platform` line of `setup/preflight.sh`, which now reads
+`native Windows (...) through Git Bash (docs/wsl.md section 8)`. The evidence is one
+Windows 11 machine with Claude Code as writer and a real private source: the bring-up of
+2026-10-12, and on 2027-01-02 an incoming engine update, a published change to the shared
+instructions, and the receipt of that change on macOS and in WSL with `status`
+`NO_CHANGES` and the three `.py` files still `100755` (the verification record in
+`docs/wsl.md`). Not verified: Codex and `agy` as `writer` on native Windows. The native
+CI job runs the engine end to end, `test-scanner.py` and `test-write.py`;
+`test-layout.py`, `test-migration.py`, `test-offline-status.py` and the shell tests run on
+POSIX only.
+
 ## 2027-01-02 — the native engine CI job has to pass
 
 Tracking issue #15 (W7, CI part). The job `windows-2025 (native engine)` no longer has
 `continue-on-error` and lost `experimental` in its name. Its record: four failures, all on
 2026-10-09 on the two branches that built the job and the native tests, and 44 passes in a
 row since then, through 2027-01-02 (the last 60 runs of the workflow). It takes 15 to 22
-minutes, the longest job. Whether a pull request needs it to merge is a repository
-setting (the ruleset of `main`), decided by the maintainer separately.
+minutes, the longest job. The maintainer added it to the required checks of `main` (the
+ruleset) on the same day, so a pull request needs it to merge.
 
 ## 2027-01-02 — `status` starts fewer Git processes
 
@@ -177,9 +192,9 @@ fixture-tested only; the entry above records the first real machine.
 - **Real machine**: Windows 11, path 4A against the maintainer's private source and
   GitHub remote, profile `claude-codex`, writer `claude`: `preflight` 0 fail, `doctor`
   17 ok, `status` reports only the intended source edits, `check` `UP_TO_DATE`. The
-  first push from native Windows is the next step. `doctor` probes SSH in the user's
-  environment, so it cannot see this class of failure; probing through the isolated
-  environment is a follow-up.
+  first push from native Windows followed on 2027-01-02 (entry above). `doctor` probes
+  SSH in the user's environment, so it cannot see this class of failure; probing through
+  the isolated environment is a follow-up.
 
 ## 2026-10-09 — native Windows plan: W1 and W2
 
@@ -187,8 +202,8 @@ fixture-tested only; the entry above records the first real machine.
   and permission tests, directory `fsync`, `replace` and the child environment are one
   section of `scan-secrets.py`; see [sync-v2](sync-v2.md#platform-layer). POSIX is a
   pure refactor. Windows gets `%TEMP%`, the retries and environment variables it needs,
-  and a refusal wherever an equivalent check does not exist yet. The engine still does
-  not run on native Windows: ACLs, `status` and an entry point are the next steps.
+  and a refusal wherever an equivalent check does not exist yet. At W2 the engine did
+  not run on native Windows yet: ACLs, `status` and the bring-up followed (bullets below).
 - **Windows ACLs** (#38, W4a): the owner and permission tests of the platform layer are
   real on Windows, through `ctypes` and SDDL, with the strict policy of POSIX `600`/`700`
   (user, SYSTEM, Administrators only). Everything the engine creates privately gets a
@@ -216,7 +231,8 @@ fixture-tested only; the entry above records the first real machine.
   entries before protecting a file, so a user-added grant is removed too.
 - **Native Windows bring-up** (#15 W5b): no new entry point. Claude Code's Bash tool on
   Windows is Git Bash, where `preflight.sh`, `sh sync.sh` and the four pre-allowed rules
-  work unchanged; `preflight.sh` reports Git Bash as experimental instead of failing,
+  work unchanged; `preflight.sh` accepts Git Bash instead of failing (it called the
+  platform experimental until 2027-01-02, entry above),
   `scan-secrets.py --make-private` protects the parameter file and `plan_dir`, and
   `AGENT-SETUP.md`, both READMEs and `docs/wsl.md` section 8 describe the path. The
   follower script now refuses with "the engine is deployed on this host".
@@ -367,9 +383,7 @@ Driven by bringing a Windows 11 machine online (tracking issue #1, closed).
 - `tests/session-acceptance.sh` has not been re-run since the permission rules were
   narrowed (#13).
 - Linux has no real-machine bring-up outside WSL yet.
-- Native Windows: full sync through Git Bash exists and is experimental (entries of
-  2026-10-09 and 2026-10-12). Its CI job has to pass now; the real machine has run the
-  loop against a fixture only, not a bring-up and a push with a real private source.
-  Promotion of the platform is tracked in #15.
+- Native Windows: Codex and `agy` are not verified as `writer`; `test-layout.py`,
+  `test-migration.py`, `test-offline-status.py` and the shell tests run on POSIX only.
 - `agy`: not verified as `writer`, and its sandbox is known only on native Windows
   ([sync-v2](sync-v2.md#enabling-agy)).

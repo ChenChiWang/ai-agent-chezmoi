@@ -6,7 +6,7 @@ Keep the **portable parts** of your Claude Code, Codex and Antigravity CLI (`agy
 configuration (global instructions, skills, settings) in one chezmoi source, sync it to
 every machine you use, and let the agents themselves **sync safely at the start and end
 of work**: pull before starting, publish only after you approve. Full sync runs on macOS,
-Linux and Windows through WSL, and experimentally on native Windows through Git Bash; a
+Linux, Windows through WSL and native Windows through Git Bash; a
 Windows host can also just follow the shared rules. See [Platforms](#platforms).
 Antigravity CLI (`agy`) support is new and has run on one native Windows machine, where
 it received instructions and skills but could not run the sync checks; Gemini CLI is not
@@ -93,13 +93,14 @@ pre-allowed, so `in` and `push` always go through Claude Code's permission promp
 | macOS | full sync: bring-up, checkpoints, recording and publishing | real machines; CI `macos-15` |
 | Linux | full sync | CI `ubuntu-24.04` runs every test; the only real bring-up so far is inside WSL |
 | Windows through WSL2 | full sync, with Claude Code running inside WSL (the CLI, or the VS Code extension in a WSL window) | one real bring-up on WSL2 Ubuntu 24.04 with the `claude` profile; VS Code WSL mode verified; CI `windows-2025 (WSL2 Ubuntu 24.04)` under umask `002`; Codex unverified |
-| Native Windows | **experimental full sync** through Git Bash, the shell Claude Code uses on Windows: bring-up, checkpoints, recording and publishing with the same commands. The follower mode (`setup/windows-follow.ps1`: preview, Gitleaks scan, then apply exactly what you saw) stays for a host that should only receive the rules | real Windows 11 bring-up (`preflight`/`doctor`/`status`/`check`) and a complete `plan`/`push`/`in` loop against a fixture source; CI `windows-2025 (native engine)` and `windows-2025 (native follower)` |
+| Native Windows | full sync through Git Bash, the shell Claude Code uses on Windows: bring-up, checkpoints, recording and publishing with the same commands. The follower mode (`setup/windows-follow.ps1`: preview, Gitleaks scan, then apply exactly what you saw) stays for a host that should only receive the rules | one real Windows 11 machine with Claude Code as writer: bring-up against a private source, an incoming engine update and a published change that macOS and WSL received with contents and executable bits intact; Codex and `agy` unverified as writer; CI `windows-2025 (native engine)` and `windows-2025 (native follower)` |
 
 Native Windows runs the engine through Git Bash since 2026-10-09: ownership and
 permissions are ACLs, redirections include junctions, and there are no mode bits (see the
 platform layer in [`docs/sync-v2.md`](./docs/sync-v2.md)). The native engine CI job has
-to pass since 2027-01-02; what is still open is tracked in
-[#15](https://github.com/ChenChiWang/ai-agent-chezmoi/issues/15). The Windows guide is
+to pass since 2027-01-02. That job runs the engine end to end, `test-scanner.py` and
+`test-write.py`; `test-layout.py`, `test-migration.py`, `test-offline-status.py` and the
+shell tests run on POSIX only. The Windows guide is
 [`docs/wsl.md`](./docs/wsl.md) (Traditional Chinese): WSL bring-up, VS Code, the native
 follower in section 7 and the native full sync in section 8.
 
@@ -107,7 +108,7 @@ follower in section 7 and the native full sync in section 8.
 
 | Item | Requirement |
 |---|---|
-| Operating system | macOS, Linux, Windows through WSL2, or native Windows through Git Bash (experimental) for full sync; a native Windows host can also follow only (see [Platforms](#platforms)) |
+| Operating system | macOS, Linux, Windows through WSL2, or native Windows through Git Bash for full sync; a native Windows host can also follow only (see [Platforms](#platforms)) |
 | Git | 2.45 or newer (`--no-lazy-fetch` support) |
 | chezmoi | 2.71 series tested; the machine-local `~/.config/chezmoi/chezmoi.toml` sets `umask = 0o022` (bring-up does this) so deployed modes do not follow the shell umask |
 | Python | 3.9 or newer, standard library only |
@@ -191,7 +192,7 @@ so the start checkpoint runs without a prompt while `in` and `push` always ask. 
 use the broad `sync.sh:*` form: it lets writes and publication run unprompted, and
 `doctor` warns about it.
 
-On **native Windows** the same sentence works through Git Bash (experimental; details in
+On **native Windows** the same sentence works through Git Bash (details in
 [`docs/wsl.md`](./docs/wsl.md), section 8). A host that should only receive the shared
 rules can instead follow them into `~/.claude` in two steps (section 7):
 

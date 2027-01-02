@@ -16,8 +16,8 @@
 sh setup/preflight.sh
 ```
 
-原生 Windows 上，Git Bash（MINGW／MSYS）可執行 experimental 完整同步（見 [`wsl.md`](./wsl.md) 第 8 節），
-只有 Cygwin 會得到 `FAIL platform`。若要走較穩定的 POSIX 環境，可改在 WSL 內進行，Claude Code 與
+原生 Windows 上，Git Bash（MINGW／MSYS）可執行完整同步（見 [`wsl.md`](./wsl.md) 第 8 節），
+只有 Cygwin 會得到 `FAIL platform`。若偏好 POSIX 環境，可改在 WSL 內進行，Claude Code 與
 Codex 也要裝在 WSL 裡；只想在原生 Windows 接收規則則可用跟隨模式（[`wsl.md`](./wsl.md) 第 7 節）。
 
 | 工具 | 要求 | 補救 |
