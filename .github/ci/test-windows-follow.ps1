@@ -127,10 +127,11 @@ try {
     $r = Invoke-Follow @('-Apply', '-Expect', $head)
     Assert-True ($r.Code -eq 0 -and $r.Out -match 'NO_CHANGES') "apply with an ignored file: $($r.Out)"
     Assert-True (-not (Test-Path (Join-Path $claude 'ignored-extra.md'))) 'an ignored source file was applied'
-    Remove-Item -Force (Join-Path $source 'dot_claude\ignored-extra.md')
+    # 這個檔案留到下一個情境：那次套用會真的執行 chezmoi apply
 
     # source 在掃描期間被修改：套用的仍是掃描過的版本（#69）。
-    # 以包住真正 Gitleaks 的 gitleaks.cmd 模擬：它在掃描開始時改 source 裡這次 incoming 沒有動到的檔案
+    # 以包住真正 Gitleaks 的 gitleaks.cmd 模擬：它在掃描開始時改 source 裡這次 incoming 沒有動到的檔案。
+    # 這個包裝檔經 cmd.exe 執行、以 ASCII 寫出：暫存目錄的路徑含空白或非 ASCII 字元時這個情境會失敗（CI 的路徑沒有）
     $adapter = '.chezmoitemplates/ai/adapters/claude.md'
     $realGitleaks = (Get-Command gitleaks -CommandType Application | Select-Object -First 1).Source
     $wrapperDir = Join-Path $root 'wrapper'
@@ -155,6 +156,9 @@ try {
     $deployed = Get-Content -Raw (Join-Path $claude 'CLAUDE.md')
     Assert-True ($deployed -match 'Second incoming rule') 'the incoming rule was not applied'
     Assert-True ($deployed -notmatch 'edited during the scan') 'an unscanned source edit was applied'
+    Assert-True ($r.Out -notmatch 'edited during the scan') 'the diff shown came from the source checkout'
+    Assert-True (-not (Test-Path (Join-Path $claude 'ignored-extra.md'))) 'an ignored source file was applied by chezmoi apply'
+    Remove-Item -Force (Join-Path $source 'dot_claude\ignored-extra.md')
     Assert-True ((Invoke-Git @('-C', $source, 'rev-parse', 'HEAD')) -eq $head) 'the source did not advance'
     # 那個修改留在 source 裡，下一次執行會停下來回報
     $r = Invoke-Follow @()
