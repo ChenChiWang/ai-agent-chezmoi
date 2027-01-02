@@ -134,8 +134,10 @@ powershell -ExecutionPolicy Bypass -File setup\windows-follow.ps1 -Apply -Expect
 - **預覽**只做 `git fetch`：用與引擎相同的方式以 Gitleaks 掃描遠端最新版本，再用匯出的內容顯示
   `~/.claude` 的 diff，不改動 chezmoi source，也不改動 `~/.claude`。
 - **套用**必須帶預覽印出的 `REMOTE_HEAD`；遠端在這之間又有新 commit 就拒絕，避免套用沒看過的內容。
-  它會 fast-forward source，只執行 `chezmoi apply --no-tty --recursive ~/.claude`，最後確認
-  `~/.claude` 與 source 一致、且沒有部署 `~/.config/ai-agent`。
+  它會 fast-forward source，但 diff、`chezmoi apply --no-tty --recursive ~/.claude` 與最後的確認讀的都是
+  掃描過的那份匯出，不是 source 的工作目錄：掃描之後才出現在 source 裡的修改、未追蹤或被忽略的檔案
+  不會進到 `~/.claude`。最後確認 `~/.claude` 與那個版本一致、source 的 `HEAD` 就是那個版本、
+  且沒有部署 `~/.config/ai-agent`。
 - 會停下來的情況：發現可能的秘密（`BLOCKED_SECRET`，只列檔案與規則，不顯示內容）、source 有本地
   修改或有遠端沒有的 commit、`~/.config/ai-agent` 已存在（引擎不能在原生 Windows 執行，請移除）、
   `~/.claude` 裡的檔案在本機被改過（chezmoi 以 EOF 停下，不覆寫）。

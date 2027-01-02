@@ -3,6 +3,15 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-02 — the Windows follower applies what it scanned
+
+Tracking issue #69. `setup/windows-follow.ps1` scanned an export of the remote revision
+but ran `chezmoi diff` and `chezmoi apply` on the source checkout. A file that changed in
+the source after the cleanliness check, or a file Git ignores, could reach `~/.claude`
+without having been scanned. Diff, apply and the final comparison now read the export,
+and the final check also requires the source `HEAD` to be the previewed revision. The
+follower test covers an ignored file and an edit made while the scan runs.
+
 ## 2027-01-01 — unused code removed, two duplicated rules merged
 
 Tracking issue #61. No behaviour changes; with the template's content, console output,
