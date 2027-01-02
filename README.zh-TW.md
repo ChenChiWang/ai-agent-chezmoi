@@ -70,11 +70,11 @@ server、各自怎麼安裝、需要哪些環境變數的名稱（不寫值）�
 | macOS | 完整同步：上線、checkpoint、記錄與發布 | 實機；CI `macos-15` |
 | Linux | 完整同步 | CI `ubuntu-24.04` 執行全部測試；目前唯一的實機上線是在 WSL 內 |
 | Windows（透過 WSL2） | 完整同步，Claude Code 在 WSL 內執行（CLI，或以 WSL 模式開啟的 VS Code 擴充） | WSL2 Ubuntu 24.04 以 `claude` profile 實機上線一次；VS Code WSL 模式已驗證；CI `windows-2025 (WSL2 Ubuntu 24.04)`，umask `002`；Codex 尚未驗證 |
-| 原生 Windows | **experimental 完整同步**：經 Git Bash（Windows 版 Claude Code 的 Bash 工具）上線、checkpoint、記錄與發布，指令完全相同。只想接收規則的機器仍可用跟隨模式 `setup/windows-follow.ps1`（預覽、Gitleaks 掃描，再只套用你看過的版本） | 實機 Windows 11 對私有 source 完成 `preflight`／`doctor`／`status`／`check`，並對 fixture source 跑完一輪 `plan`／`push`／`in`；CI `windows-2025 (native engine, experimental)` 與 `windows-2025 (native follower)` |
+| 原生 Windows | **experimental 完整同步**：經 Git Bash（Windows 版 Claude Code 的 Bash 工具）上線、checkpoint、記錄與發布，指令完全相同。只想接收規則的機器仍可用跟隨模式 `setup/windows-follow.ps1`（預覽、Gitleaks 掃描，再只套用你看過的版本） | 實機 Windows 11 對私有 source 完成 `preflight`／`doctor`／`status`／`check`，並對 fixture source 跑完一輪 `plan`／`push`／`in`；CI `windows-2025 (native engine)` 與 `windows-2025 (native follower)` |
 
 原生 Windows 自 2026-10-09 起經 Git Bash 執行引擎：擁有者與權限用 ACL 判定、重導向涵蓋 junction、沒有
-mode bits（見 [`docs/sync-v2.md`](./docs/sync-v2.md) 的平台層）。原生引擎 CI 目前仍為允許失敗的 experimental job，
-進度在 [#15](https://github.com/ChenChiWang/ai-agent-chezmoi/issues/15)。Windows 的說明見
+mode bits（見 [`docs/sync-v2.md`](./docs/sync-v2.md) 的平台層）。原生引擎的 CI job 自 2027-01-02 起必須通過，
+尚未完成的部分在 [#15](https://github.com/ChenChiWang/ai-agent-chezmoi/issues/15)。Windows 的說明見
 [`docs/wsl.md`](./docs/wsl.md)：WSL 上線、VS Code、第 7 節的跟隨模式與第 8 節的原生完整同步。
 
 ## 需求
@@ -209,7 +209,7 @@ sh tests/session-acceptance.sh claude|codex      # 呼叫真實模型驗收開�
 
 Commit／push 只在臨時本機 fixture 執行，測試不會碰你的私有 repo。CI（[`.github/workflows/tests.yml`](./.github/workflows/tests.yml)）
 在 Ubuntu 24.04、macOS 15 與 WSL2 Ubuntu 24.04 上執行 `session-acceptance.sh` 以外的全部測試，
-並在原生 Windows 執行跟隨模式的端對端測試（`.github/ci/test-windows-follow.ps1`），以及允許失敗的
+並在原生 Windows 執行跟隨模式的端對端測試（`.github/ci/test-windows-follow.ps1`），以及
 原生引擎端對端測試（`.github/ci/test-windows-engine.py`：對 fixture 跑完整的 `plan`／`push`／`in` 迴圈），
 同一個 job 也原生執行 `tests/test-scanner.py` 與 `tests/test-write.py`。
 

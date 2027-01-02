@@ -3,6 +3,15 @@
 Current state only. Older round-by-round records are archived in
 [history/implementation-status-2026-09-25.md](history/implementation-status-2026-09-25.md).
 
+## 2027-01-02 — the native engine CI job has to pass
+
+Tracking issue #15 (W7, CI part). The job `windows-2025 (native engine)` no longer has
+`continue-on-error` and lost `experimental` in its name. Its record: four failures, all on
+2026-10-09 on the two branches that built the job and the native tests, and 44 passes in a
+row since then, through 2027-01-02 (the last 60 runs of the workflow). It takes 15 to 22
+minutes, the longest job. Whether a pull request needs it to merge is a repository
+setting (the ruleset of `main`), decided by the maintainer separately.
+
 ## 2027-01-02 — `status` starts fewer Git processes
 
 Tracking issue #68 (first part). `status` read the index entry, the index blob, the `HEAD`
@@ -202,8 +211,8 @@ fixture-tested only; the entry above records the first real machine.
   natively with 70 assertions (refusal of an open parameter file with its `icacls` hint,
   `--make-private`, `doctor`, `status`, `check`, `plan push`, `push` with the executable bits
   kept at `HEAD`, `check` `BEHIND 1`, `plan in`, `in`, a junction refused). The
-  `windows-2025 (native engine, experimental)` job installs pinned chezmoi and Gitleaks and
-  is allowed to fail until the maintainer promotes it. `make_private` now resets explicit
+  `windows-2025 (native engine)` job installs pinned chezmoi and Gitleaks; it was allowed
+  to fail until 2027-01-02 (entry above). `make_private` now resets explicit
   entries before protecting a file, so a user-added grant is removed too.
 - **Native Windows bring-up** (#15 W5b): no new entry point. Claude Code's Bash tool on
   Windows is Git Bash, where `preflight.sh`, `sh sync.sh` and the four pre-allowed rules
@@ -359,7 +368,8 @@ Driven by bringing a Windows 11 machine online (tracking issue #1, closed).
   narrowed (#13).
 - Linux has no real-machine bring-up outside WSL yet.
 - Native Windows: full sync through Git Bash exists and is experimental (entries of
-  2026-10-09 and 2026-10-12). The native engine CI job is still allowed to fail;
-  promotion is tracked in #15.
+  2026-10-09 and 2026-10-12). Its CI job has to pass now; the real machine has run the
+  loop against a fixture only, not a bring-up and a push with a real private source.
+  Promotion of the platform is tracked in #15.
 - `agy`: not verified as `writer`, and its sandbox is known only on native Windows
   ([sync-v2](sync-v2.md#enabling-agy)).
