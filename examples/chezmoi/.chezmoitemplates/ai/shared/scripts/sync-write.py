@@ -490,6 +490,10 @@ class Engine:
         raise Block(70, 'GIT_ERROR')
 
     def tree(self, commit):
+        # 以完整 oid 指名的 commit 不會變：它的樹在一次執行裡只讀一次。呼叫端只讀回傳的 dict，不修改
+        trees = self.__dict__.setdefault('tree_cache', {})
+        if commit in trees:
+            return trees[commit]
         entries = {}
         for item in self.git('ls-tree', '-rz', commit).split(b'\x00'):
             if not item:
@@ -497,6 +501,8 @@ class Engine:
             header, path = item.split(b'\t', 1)
             mode, kind, oid = header.decode().split()
             entries[path] = (mode, kind, oid)
+        if re.fullmatch('[0-9a-f]{40}|[0-9a-f]{64}', commit):
+            trees[commit] = entries
         return entries
 
     def scope(self, skills):
@@ -531,9 +537,13 @@ class Engine:
             need(path.encode() in entries, 'BLOCKED_LAYOUT')
             mode, kind, oid = entries[path.encode()]
             need(kind == 'blob' and mode in ('100644', '100755'), 'BLOCKED_LAYOUT')
-            size = int(self.git('cat-file', '-s', oid))
-            need(size <= LIMIT, 'UNSUPPORTED_CONTENT')
-            out[path] = (self.git('cat-file', 'blob', oid), int(mode[-3:], 8))
+            # 同一個 blob 在相鄰的 commit 與不同的 snapshot 之間大多相同：通過大小檢查的內容只讀一次
+            blobs = self.__dict__.setdefault('blob_cache', {})
+            if oid not in blobs:
+                size = int(self.git('cat-file', '-s', oid))
+                need(size <= LIMIT, 'UNSUPPORTED_CONTENT')
+                blobs[oid] = self.git('cat-file', 'blob', oid)
+            out[path] = (blobs[oid], int(mode[-3:], 8))
         return out
 
     def scan(self, snap, scope='source'):
